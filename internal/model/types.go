@@ -438,6 +438,9 @@ type KubernetesBackendConfig struct {
 	PodLabels      map[string]string          `yaml:"podLabels,omitempty" json:"podLabels,omitempty"`
 	PodAnnotations map[string]string          `yaml:"podAnnotations,omitempty" json:"podAnnotations,omitempty"`
 	NodeGuard      *KubernetesNodeGuardConfig `yaml:"nodeGuard,omitempty" json:"nodeGuard,omitempty"`
+	// EphemeralStorageClass enables failure detection for Pod-owned claims
+	// using this class and pauses admission when provisioning is unavailable.
+	EphemeralStorageClass string `yaml:"ephemeralStorageClass,omitempty" json:"ephemeralStorageClass,omitempty"`
 	// Namespace holds the runner pods. Empty means the broker's namespace.
 	Namespace string `yaml:"namespace,omitempty" json:"namespace,omitempty"`
 	// Image is the actions runner image for the runner container when PodSpec

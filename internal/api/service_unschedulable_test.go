@@ -184,3 +184,61 @@ func TestUnschedulableWorkflowRetryDoesNotPreferCloudOrChangeSizeEligibility(t *
 		t.Fatalf("retry changed the usual route with no eligible local alternative: %+v", retry)
 	}
 }
+
+type storageFailureReaper struct {
+	recordingReaper
+	unavailable bool
+}
+
+func (b *storageFailureReaper) ReapUnschedulablePods(ctx context.Context, now time.Time, timeout time.Duration) ([]backend.UnschedulablePod, error) {
+	b.unavailable = true
+	return b.recordingReaper.ReapUnschedulablePods(ctx, now, timeout)
+}
+
+func (b *storageFailureReaper) Provision(ctx context.Context, req model.AllocationRequest, status model.AllocationStatus) (backend.ProvisionedRunner, error) {
+	if b.unavailable {
+		return backend.ProvisionedRunner{}, backend.NewAllocationError(errors.New(runnerStorageFailureError), backend.ErrBackendCapacityExhausted, true)
+	}
+	return b.testBackend.Provision(ctx, req, status)
+}
+
+func TestRunnerPVCFailureReleasesCapAndRetriesOnFallback(t *testing.T) {
+	const desktop model.BackendName = "kubernetes-desktop"
+	const fallback model.BackendName = "kubernetes-homelabai"
+	cfg := inventoryConfig(t)
+	pool := &cfg.Pools[0]
+	pool.WebhookLabels = []string{"uecb-full"}
+	pool.Backends = map[model.BackendName]model.BackendConfig{
+		desktop:  {Driver: "kubernetes", Enabled: true, Healthy: true, MaxRunners: 1, CrossPoolMaxRunners: 1},
+		fallback: {Driver: "kubernetes", Enabled: true, Healthy: true, MaxRunners: 2},
+	}
+	impl := &storageFailureReaper{recordingReaper: recordingReaper{
+		testCleanupBackend: testCleanupBackend{testBackend: testBackend{name: desktop}},
+	}}
+	svc := NewService(cfg, backend.NewRegistry(impl, testBackend{name: fallback}), nil)
+	ctx := context.Background()
+	pinned := desktop
+	first, err := svc.Allocate(ctx, model.AllocationRequest{
+		Pool: pool.Name, Backend: &pinned, WorkflowJobID: 123, JobTimeout: time.Hour,
+		TargetRepository: "example/project", Labels: pool.WebhookLabels,
+	})
+	if err != nil || first.SelectedBackend != desktop {
+		t.Fatalf("initial allocation: backend=%s err=%v", first.SelectedBackend, err)
+	}
+	impl.pods = []backend.UnschedulablePod{{AllocationID: first.ID, StorageFailure: true}}
+	if n := svc.ReconcileUnschedulablePods(ctx, time.Now()); n != 1 {
+		t.Fatalf("reaped %d pods, want 1", n)
+	}
+	status, _ := svc.Get(first.ID)
+	if status.State != model.StateFailed || status.Error != runnerStorageFailureError || svc.Store().CountBackendActive(desktop) != 0 {
+		t.Fatalf("desktop allocation still holds capacity or has wrong failure: %+v", status)
+	}
+	retry, ok := svc.findByWorkflowJobID(123)
+	if !ok || retry.SelectedBackend != fallback || !isActiveAllocationState(retry.State) {
+		t.Fatalf("queued job did not fall back: %+v", retry)
+	}
+	newJob, created, err := svc.AllocateForWorkflowJob(ctx, *pool, 124, "example/project", pool.WebhookLabels)
+	if err != nil || !created || newJob.SelectedBackend != fallback {
+		t.Fatalf("new work selected a blocked backend: backend=%s created=%v err=%v", newJob.SelectedBackend, created, err)
+	}
+}
