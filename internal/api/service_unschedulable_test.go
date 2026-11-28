@@ -204,7 +204,7 @@ func (b *storageFailureReaper) Provision(ctx context.Context, req model.Allocati
 
 func TestRunnerPVCFailureReleasesCapAndRetriesOnFallback(t *testing.T) {
 	const desktop model.BackendName = "kubernetes-desktop"
-	const fallback model.BackendName = "kubernetes-homelabai"
+	const fallback model.BackendName = "kubernetes-overflow"
 	cfg := inventoryConfig(t)
 	pool := &cfg.Pools[0]
 	pool.WebhookLabels = []string{"uecb-full"}
