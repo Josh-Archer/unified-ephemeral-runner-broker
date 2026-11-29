@@ -14,6 +14,7 @@ import (
 func TestCapacityCountsSiblingPodsInSharedAntiAffinityGroup(t *testing.T) {
 	cfg := groupedPinnedNodeConfig(t)
 	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/namespaces/arc-systems/pods": {http.StatusOK, `{"items":[]}`},
 		"GET /api/v1/namespaces/arc-runners/pods": {http.StatusOK, `{"items":[
 			{"metadata":{"labels":{"uecb.josh-archer.dev/backend":"arc"}},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]}},
 			{"metadata":{"labels":{"uecb.josh-archer.dev/backend":"arc-small-nodes"}},"status":{"phase":"Running"}},
@@ -21,29 +22,40 @@ func TestCapacityCountsSiblingPodsInSharedAntiAffinityGroup(t *testing.T) {
 			{"status":{"phase":"Running"}}
 		]}`},
 	}}
-	status, err := NewNamed(cfg, api, &fakeRegistrar{}, "arc").Capacity(context.Background())
+	b := NewNamed(cfg, api, &fakeRegistrar{}, "arc")
+	status, err := b.Capacity(context.Background())
 	if err != nil {
 		t.Fatalf("Capacity: %v", err)
 	}
 	if status.MaxRunners != 1 || status.ActiveRunners != 1 || status.PendingRunners != 0 || backend.FreeSlots(status) != 0 {
 		t.Fatalf("status = %+v, want max=1 active=1 pending=0 free=0", status)
 	}
+	occupied, err := b.RestartOccupancy(context.Background())
+	if err != nil || occupied != 0 {
+		t.Fatalf("RestartOccupancy = %d, %v; want 0, nil; calls=%+v", occupied, err, api.calls)
+	}
 }
 
 func TestCapacityGroupDoesNotCountUnschedulableSibling(t *testing.T) {
 	cfg := groupedPinnedNodeConfig(t)
 	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/namespaces/arc-systems/pods": {http.StatusOK, `{"items":[]}`},
 		"GET /api/v1/namespaces/arc-runners/pods": {http.StatusOK, `{"items":[
 			{"metadata":{"labels":{"uecb.josh-archer.dev/backend":"arc-small-nodes"}},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]}},
 			{"metadata":{"labels":{"uecb.josh-archer.dev/backend":"arc"}},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"True"}]}}
 		]}`},
 	}}
-	status, err := NewNamed(cfg, api, &fakeRegistrar{}, "arc").Capacity(context.Background())
+	b := NewNamed(cfg, api, &fakeRegistrar{}, "arc")
+	status, err := b.Capacity(context.Background())
 	if err != nil {
 		t.Fatalf("Capacity: %v", err)
 	}
 	if status.MaxRunners != 1 || status.ActiveRunners != 0 || status.PendingRunners != 1 || backend.FreeSlots(status) != 0 {
 		t.Fatalf("status = %+v, want the schedulable pending pod to occupy the only shared slot", status)
+	}
+	occupied, err := b.RestartOccupancy(context.Background())
+	if err != nil || occupied != 1 {
+		t.Fatalf("RestartOccupancy = %d, %v; want 1, nil", occupied, err)
 	}
 }
 

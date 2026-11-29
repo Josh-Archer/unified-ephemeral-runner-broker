@@ -4832,3 +4832,55 @@ func TestAllocatePrefersNamedLocalBackendWithoutARC(t *testing.T) {
 		t.Fatalf("logged not-configured ARC fallback for a pool without ARC: %s", output.String())
 	}
 }
+
+type restartOccupancyTestBackend struct {
+	capacityTestBackend
+	count int
+	err   error
+}
+
+func (b *restartOccupancyTestBackend) RestartOccupancy(context.Context) (int, error) {
+	return b.count, b.err
+}
+
+func TestRestartCapacityGapUsesExactOccupancyWhenAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		err   error
+		want  int
+	}{
+		{"sibling pods only", 0, nil, 0},
+		{"one actual orphan", 1, nil, 1},
+		{"inventory unavailable", 0, errors.New("inventory unavailable"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Broker.StateStore = model.StateStoreConfig{Type: store.TypeMemory}
+			for _, pool := range cfg.Pools {
+				if pool.Name != model.PoolLite {
+					continue
+				}
+				cfg := pool.Backends[model.BackendCodeBuild]
+				cfg.Enabled, cfg.Healthy, cfg.MaxRunners = true, true, 3
+				pool.Backends[model.BackendCodeBuild] = cfg
+			}
+			impl := &restartOccupancyTestBackend{
+				capacityTestBackend: capacityTestBackend{
+					testBackend: testBackend{name: model.BackendCodeBuild},
+					status:      backend.CapacityStatus{MaxRunners: 3, ActiveRunners: 3},
+				}, count: tc.count, err: tc.err,
+			}
+			svc := NewService(cfg, backend.NewRegistry(impl), nil)
+			got := 0
+			for _, allocation := range svc.store.List() {
+				if allocation.Metadata[restartOrphanHoldMetadataKey] == restartOrphanHoldMetadataVal {
+					got++
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("restart holds = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

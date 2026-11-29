@@ -468,7 +468,15 @@ func (s *Service) reconcileProviderCapacityGaps(ctx context.Context, now time.Ti
 			}
 
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			capStatus, err := capacityBackend.Capacity(probeCtx)
+			var providerUsed int
+			var err error
+			if occupancy, ok := impl.(backend.RestartOccupancyBackend); ok {
+				providerUsed, err = occupancy.RestartOccupancy(probeCtx)
+			} else {
+				var capStatus backend.CapacityStatus
+				capStatus, err = capacityBackend.Capacity(probeCtx)
+				providerUsed = capStatus.ActiveRunners + capStatus.PendingRunners + capStatus.WarmRunners
+			}
 			cancel()
 			if err != nil {
 				logAllocationEvent(ctx, "restart_capacity_probe_failed", map[string]string{
@@ -478,7 +486,6 @@ func (s *Service) reconcileProviderCapacityGaps(ctx context.Context, now time.Ti
 				continue
 			}
 
-			providerUsed := capStatus.ActiveRunners + capStatus.PendingRunners + capStatus.WarmRunners
 			if providerUsed < 0 {
 				providerUsed = 0
 			}
