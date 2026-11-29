@@ -583,6 +583,16 @@ func validateAdmissionQueue(cfg model.AdmissionQueueConfig) error {
 
 func validateTierRouting(cfg model.BrokerConfig) error {
 	tierCfg := cfg.Broker.TierRouting
+	for _, pool := range cfg.Pools {
+		for name, backend := range pool.Backends {
+			if strings.TrimSpace(backend.FreshPressureQuery) == "" {
+				continue
+			}
+			if !tierCfg.Enabled || strings.TrimSpace(tierCfg.Prometheus.URL) == "" || backend.WarmMin != 0 || backend.WarmMax != 0 || backend.WarmSchedule != nil {
+				return fmt.Errorf("pools.%s.backends.%s.freshPressureQuery requires enabled Prometheus tier routing and a cold-only backend", pool.Name, name)
+			}
+		}
+	}
 	if len(tierCfg.RunnerLimits) > 0 && !tierCfg.Enabled {
 		return fmt.Errorf("broker.tierRouting.runnerLimits requires tierRouting.enabled")
 	}

@@ -300,30 +300,47 @@ func (r *ConfigRefresher) providerSnapshot(ctx context.Context, ref string, now 
 	}, nil
 }
 
+// CheckFreshPressure is independent of cached tier state and its fallback.
+func (r *ConfigRefresher) CheckFreshPressure(ctx context.Context, query string) bool {
+	client, err := r.prometheusClient(ctx)
+	if err != nil {
+		return false
+	}
+	value, err := client.QueryInstantScalar(ctx, query)
+	return err == nil && value == 1
+}
+
 func (r *ConfigRefresher) prometheusValue(ctx context.Context, query string) (float64, error) {
 	value, _, err := r.prometheusReading(ctx, query)
 	return value, err
 }
 
 func (r *ConfigRefresher) prometheusReading(ctx context.Context, query string) (float64, bool, error) {
+	client, err := r.prometheusClient(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return client.QueryInstantReading(ctx, query)
+}
+
+func (r *ConfigRefresher) prometheusClient(ctx context.Context) (promclient.Client, error) {
 	promCfg := r.cfg.Broker.TierRouting.Prometheus
 	token := ""
 	if strings.TrimSpace(promCfg.SecretRef) != "" {
 		secret, err := r.readSecret(ctx, promCfg.SecretRef)
 		if err != nil {
-			return 0, false, err
+			return promclient.Client{}, err
 		}
 		token = strings.TrimSpace(secret["bearer_token"])
 		if token == "" {
 			token = strings.TrimSpace(secret["token"])
 		}
 	}
-	client := promclient.Client{
+	return promclient.Client{
 		BaseURL:     promCfg.URL,
 		BearerToken: token,
 		Timeout:     resolvePrometheusTimeout(promCfg.Timeout),
-	}
-	return client.QueryInstantReading(ctx, query)
+	}, nil
 }
 
 func (r *ConfigRefresher) readSecret(ctx context.Context, ref string) (map[string]string, error) {
