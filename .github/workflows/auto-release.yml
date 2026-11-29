@@ -30,6 +30,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    environment: uecb-release-main
     permissions:
       contents: write
       actions: write
@@ -83,11 +84,21 @@ jobs:
           echo "${tag} was tagged but its release never started; starting it." >> "$GITHUB_STEP_SUMMARY"
           echo "tagged=${tag}" >> "$GITHUB_OUTPUT"
 
+      - name: Mint repository-scoped chart push token
+        if: steps.version.outputs.version != '' && vars.UECB_RELEASE_APP_ID != ''
+        id: chart-push-token
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf # v2.2.1
+        with:
+          app-id: ${{ vars.UECB_RELEASE_APP_ID }}
+          private-key: ${{ secrets.UECB_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Bump the chart and tag
         if: steps.version.outputs.version != ''
         id: tag
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          CHART_PUSH_TOKEN: ${{ steps.chart-push-token.outputs.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
@@ -110,8 +121,29 @@ jobs:
           if ! git diff --quiet -- "${chart}"; then
             git commit --quiet -m "chore(release): chart ${VERSION#v}" -- "${chart}"
             # Fast-forward only: fails cleanly if main moved meanwhile.
-            git push origin HEAD:refs/heads/main
+            if [[ -z "${CHART_PUSH_TOKEN}" ]]; then
+              echo "::error::A chart bump needs the dedicated release GitHub App, or a reviewed chart-bump PR."
+              exit 1
+            fi
+            # Use the App only for the chart commit. Checkout's built-in
+            # credential still owns the tag, which avoids a second Release run.
+            askpass="$(mktemp)"
+            trap 'rm -f -- "${askpass}"' EXIT
+            cat > "${askpass}" <<'ASKPASS'
+          #!/usr/bin/env bash
+          case "$1" in
+            Password*) printf '%s\n' "${CHART_PUSH_TOKEN}" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+            chmod 700 "${askpass}"
+            GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 git \
+              -c credential.helper= -c http.https://github.com/.extraheader= \
+              push "https://x-access-token@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
+            rm -f -- "${askpass}"
+            trap - EXIT
           fi
+          unset CHART_PUSH_TOKEN
           git tag -a "${VERSION}" HEAD -m "${VERSION}" -m "${summary}"
           git push origin "refs/tags/${VERSION}"
           echo "tagged=${VERSION}" >> "$GITHUB_OUTPUT"
