@@ -10,8 +10,8 @@ import (
 )
 
 func TestLocalTransactionalCapacityFallback(t *testing.T) {
-	const ai model.BackendName = "kubernetes-homelabai"
-	const desktop model.BackendName = "kubernetes-desktop"
+	const ai model.BackendName = "kubernetes-preferred"
+	const desktop model.BackendName = "kubernetes-peer"
 	const home model.PoolName = "home-queue"
 	for _, tt := range []struct {
 		name           string
@@ -60,7 +60,7 @@ func TestLocalTransactionalCapacityFallback(t *testing.T) {
 				t.Fatal("automatic choice became a durable caller pin")
 			}
 			if svc.store.CountBackendActive(ai) != 2 {
-				t.Fatal("homelabai capacity modified")
+				t.Fatal("preferred backend capacity modified")
 			}
 			if svc.store.CountBackendActive(model.BackendLambda) != 0 {
 				t.Fatal("cloud capacity was used")
