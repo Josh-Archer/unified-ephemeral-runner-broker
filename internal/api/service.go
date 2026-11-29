@@ -54,20 +54,21 @@ type LifecycleNotifier interface {
 type Service struct {
 	// draining is set on SIGTERM: no new provisioning starts, so a rollout
 	// cannot interrupt a provision mid-flight. See BeginDrain.
-	draining    atomic.Bool
-	cfg         model.BrokerConfig
-	registry    *backend.Registry
-	scheds      *scheduler.Registry
-	fairShare   *scheduler.PriorityFairShare
-	store       store.Store
-	observer    Observer
-	lifecycle   LifecycleNotifier
-	admission   *backendAdmission
-	tierMgr     *tier.Manager
-	capacityMgr *capacity.Manager
-	budgets     *budget.Tracker
-	quality     *quality.Tracker
-	warmMu      sync.Mutex
+	draining           atomic.Bool
+	cfg                model.BrokerConfig
+	registry           *backend.Registry
+	scheds             *scheduler.Registry
+	fairShare          *scheduler.PriorityFairShare
+	store              store.Store
+	observer           Observer
+	lifecycle          LifecycleNotifier
+	admission          *backendAdmission
+	tierMgr            *tier.Manager
+	freshPressureCheck func(context.Context, string) bool
+	capacityMgr        *capacity.Manager
+	budgets            *budget.Tracker
+	quality            *quality.Tracker
+	warmMu             sync.Mutex
 	// workflowJobMu serializes webhook-driven allocation so one job id never
 	// yields two allocations.
 	workflowJobMu sync.Mutex
@@ -163,6 +164,11 @@ func (s *Service) Store() store.Store {
 		return nil
 	}
 	return s.store
+}
+
+// SetFreshPressureCheck is configured before the service begins serving.
+func (s *Service) SetFreshPressureCheck(check func(context.Context, string) bool) {
+	s.freshPressureCheck = check
 }
 
 func (s *Service) SetTierManager(manager *tier.Manager) {
@@ -852,6 +858,10 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		return model.AllocationStatus{}, err
 	}
 	pool = s.filterRegistrationPenalized(pool, request)
+	pool, err = s.filterFreshPressure(ctx, pool, request)
+	if err != nil {
+		return model.AllocationStatus{}, err
+	}
 	pool, err = s.filterBackendsByTierState(pool, request)
 	if err != nil {
 		if queued, ok := s.queueAllocation(ctx, request, resultPool, "", err, existing); ok {
@@ -2466,6 +2476,29 @@ func (s *Service) pressureRunnerLimit(name model.BackendName) int {
 func (s *Service) pressureLimitReached(name model.BackendName) bool {
 	limit := s.pressureRunnerLimit(name)
 	return limit > 0 && s.store.CountBackendActive(name) >= limit
+}
+
+// Filter before cached tier selection (and all of its fallback modes) or
+// any runner reservation, warm adoption, or backend provisioning.
+func (s *Service) filterFreshPressure(ctx context.Context, pool model.PoolConfig, request model.AllocationRequest) (model.PoolConfig, error) {
+	removed := false
+	for name, cfg := range pool.Backends {
+		if !cfg.Enabled || strings.TrimSpace(cfg.FreshPressureQuery) == "" || (request.Backend != nil && *request.Backend != name) {
+			continue
+		}
+		if ctx.Err() == nil && s.freshPressureCheck != nil && s.freshPressureCheck(ctx, cfg.FreshPressureQuery) && ctx.Err() == nil {
+			continue
+		}
+		if request.Backend != nil {
+			return model.PoolConfig{}, fmt.Errorf("pinned backend %q has no fresh safe pressure reading: %w", name, ErrBackendTierBlocked)
+		}
+		pool = withoutBackend(pool, name)
+		removed = true
+	}
+	if removed && len(pool.Backends) == 0 {
+		return model.PoolConfig{}, fmt.Errorf("pool %q has no fresh safe pressure reading: %w", pool.Name, ErrBackendTierBlocked)
+	}
+	return pool, nil
 }
 
 func (s *Service) filterBackendsByTierState(pool model.PoolConfig, request model.AllocationRequest) (model.PoolConfig, error) {

@@ -31,6 +31,16 @@ func (c *Client) QueryInstant(ctx context.Context, query string) (float64, error
 }
 
 func (c *Client) QueryInstantReading(ctx context.Context, query string) (float64, bool, error) {
+	return c.queryInstantReading(ctx, query, false)
+}
+
+// QueryInstantScalar rejects vectors and partial/non-successful responses.
+func (c *Client) QueryInstantScalar(ctx context.Context, query string) (float64, error) {
+	value, _, err := c.queryInstantReading(ctx, query, true)
+	return value, err
+}
+
+func (c *Client) queryInstantReading(ctx context.Context, query string, strictScalar bool) (float64, bool, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return 0, false, fmt.Errorf("base url is required")
 	}
@@ -80,6 +90,10 @@ func (c *Client) QueryInstantReading(ctx context.Context, query string) (float64
 		return 0, false, fmt.Errorf("prometheus query failed: %s", resp.Status)
 	}
 
+	if strictScalar && (resp.StatusCode != http.StatusOK || payload.Data.ResultType != "scalar" || len(payload.Warnings) > 0) {
+		return 0, false, fmt.Errorf("pressure query did not produce a complete scalar result")
+	}
+
 	value, err := payload.value()
 	if err != nil {
 		return 0, false, err
@@ -107,6 +121,7 @@ type response struct {
 	Status    string       `json:"status"`
 	ErrorType string       `json:"errorType"`
 	Error     string       `json:"error"`
+	Warnings  []string     `json:"warnings"`
 	Data      responseData `json:"data"`
 }
 

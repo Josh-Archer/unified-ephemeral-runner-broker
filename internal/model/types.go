@@ -498,19 +498,23 @@ type BackendConfig struct {
 	// units, of one successful allocation. Zero uses the effective cost class
 	// as a relative unit so every backend still exports a comparable series.
 	// The value is an operator estimate for dashboards, not a cloud bill.
-	EstimatedCostPerAllocation float64                  `yaml:"estimatedCostPerAllocation,omitempty" json:"estimatedCostPerAllocation,omitempty"`
-	MaxJobDuration             time.Duration            `yaml:"maxJobDuration,omitempty" json:"maxJobDuration,omitempty"`
-	Capabilities               []string                 `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
-	RunnerLabel                string                   `yaml:"runnerLabel,omitempty" json:"runnerLabel,omitempty"`
-	AzureVM                    *AzureVMBackendConfig    `yaml:"azureVM,omitempty" json:"azureVM,omitempty"`
-	Template                   string                   `yaml:"template,omitempty" json:"template,omitempty"`
-	SecretRef                  string                   `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
-	CircuitBreaker             CircuitBreakerConfig     `yaml:"circuitBreaker,omitempty" json:"circuitBreaker,omitempty"`
-	RateLimit                  RateLimitConfig          `yaml:"rateLimit,omitempty" json:"rateLimit,omitempty"`
-	Budget                     BudgetConfig             `yaml:"budget,omitempty" json:"budget,omitempty"`
-	TierRules                  []TierRuleConfig         `yaml:"tierRules,omitempty" json:"tierRules,omitempty"`
-	Desktop                    *DesktopConfig           `yaml:"desktop,omitempty" json:"desktop,omitempty"`
-	Kubernetes                 *KubernetesBackendConfig `yaml:"kubernetes,omitempty" json:"kubernetes,omitempty"`
+	EstimatedCostPerAllocation float64               `yaml:"estimatedCostPerAllocation,omitempty" json:"estimatedCostPerAllocation,omitempty"`
+	MaxJobDuration             time.Duration         `yaml:"maxJobDuration,omitempty" json:"maxJobDuration,omitempty"`
+	Capabilities               []string              `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	RunnerLabel                string                `yaml:"runnerLabel,omitempty" json:"runnerLabel,omitempty"`
+	AzureVM                    *AzureVMBackendConfig `yaml:"azureVM,omitempty" json:"azureVM,omitempty"`
+	Template                   string                `yaml:"template,omitempty" json:"template,omitempty"`
+	SecretRef                  string                `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
+	CircuitBreaker             CircuitBreakerConfig  `yaml:"circuitBreaker,omitempty" json:"circuitBreaker,omitempty"`
+	RateLimit                  RateLimitConfig       `yaml:"rateLimit,omitempty" json:"rateLimit,omitempty"`
+	Budget                     BudgetConfig          `yaml:"budget,omitempty" json:"budget,omitempty"`
+	// FreshPressureQuery uses the already configured Prometheus endpoint at
+	// allocation time. Only a measured scalar value of exactly 1 admits;
+	// transport failure and missing samples never use tier fallback.
+	FreshPressureQuery string                   `yaml:"freshPressureQuery,omitempty" json:"freshPressureQuery,omitempty"`
+	TierRules          []TierRuleConfig         `yaml:"tierRules,omitempty" json:"tierRules,omitempty"`
+	Desktop            *DesktopConfig           `yaml:"desktop,omitempty" json:"desktop,omitempty"`
+	Kubernetes         *KubernetesBackendConfig `yaml:"kubernetes,omitempty" json:"kubernetes,omitempty"`
 }
 
 // AzureVMBackendConfig opts persistent repository runners into managed leases.

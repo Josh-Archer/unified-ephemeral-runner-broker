@@ -106,6 +106,7 @@ func main() {
 		tierManager = tier.NewManager()
 		service.SetTierManager(tierManager)
 		refresher := tier.NewConfigRefresher(cfg, secretReader)
+		service.SetFreshPressureCheck(refresher.CheckFreshPressure)
 		if cfg.Broker.TierRouting.RefreshOnStartup {
 			decisions, err := refresher.Refresh(context.Background())
 			if err != nil {
