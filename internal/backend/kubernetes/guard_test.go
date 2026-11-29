@@ -243,9 +243,18 @@ func TestLogicalARCNameCanMigrateToKubernetesDriver(t *testing.T) {
 func TestGuardUnavailableReportsNodeUnavailable(t *testing.T) {
 	notReady := strings.Replace(admittedNode, `"status":"True"`, `"status":"Unknown"`, 1)
 	api := &fakeAPI{responses: map[string]response{"GET /api/v1/nodes/desktop": {200, notReady}, "GET /api/v1/namespaces/arc-runners/pods": {200, `{"items":[]}`}}}
-	status, err := NewNamed(namedConfig(t), api, &fakeRegistrar{}, desktopName).Capacity(context.Background())
+	b := NewNamed(namedConfig(t), api, &fakeRegistrar{}, desktopName)
+	status, err := b.Capacity(context.Background())
 	if err != nil || status.NodeUnavailable == "" || backend.FreeSlots(status) != 0 {
 		t.Fatalf("capacity=%+v err=%v, want node-unavailable zero capacity", status, err)
+	}
+	count, err := b.RestartOccupancy(context.Background())
+	if err != nil || count != 0 {
+		t.Fatalf("restart occupancy = %d, %v; want actual empty inventory", count, err)
+	}
+	api.responses["GET /api/v1/namespaces/arc-runners/pods"] = response{503, "{}"}
+	if _, err := b.RestartOccupancy(context.Background()); err == nil {
+		t.Fatal("restart inventory failure concealed by admission fallback")
 	}
 }
 

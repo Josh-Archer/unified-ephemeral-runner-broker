@@ -255,7 +255,18 @@ func (b *Backend) Cleanup(ctx context.Context, status model.AllocationStatus) er
 // maxRunners of its enabled pools. Terminating pods, pods on a NotReady
 // node, and Pending pods the scheduler rejected as Unschedulable do not
 // occupy slots (home#4443, home#4202).
-func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, resultErr error) {
+func (b *Backend) Capacity(ctx context.Context) (backend.CapacityStatus, error) {
+	return b.capacity(ctx, false)
+}
+
+// RestartOccupancy counts anonymous and identified live pods of this backend,
+// without borrowing sibling occupancy or treating refusals as occupied slots.
+func (b *Backend) RestartOccupancy(ctx context.Context) (int, error) {
+	status, err := b.capacity(ctx, true)
+	return status.ActiveRunners + status.PendingRunners, err
+}
+
+func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.CapacityStatus, resultErr error) {
 	maxRunners := 0
 	sharedMax := 0
 	var guard *model.KubernetesNodeGuardConfig
@@ -285,7 +296,7 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 	if group.Cap > 0 && group.Cap < maxRunners {
 		maxRunners = group.Cap
 	}
-	if group.Key != "" {
+	if !exact && group.Key != "" {
 		for _, pool := range b.cfg.Pools {
 			for _, member := range group.Members {
 				cfg, ok := pool.Backends[member]
@@ -297,7 +308,7 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 		}
 	}
 	defer func() {
-		if guard != nil && resultErr != nil {
+		if !exact && guard != nil && resultErr != nil {
 			result = backend.CapacityStatus{MaxRunners: maxRunners, ActiveRunners: maxRunners}
 			resultErr = nil
 		}
@@ -310,12 +321,12 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 	}
 
 	status := backend.CapacityStatus{MaxRunners: maxRunners}
-	if b.storageUnavailable(time.Now()) {
+	if !exact && b.storageUnavailable(time.Now()) {
 		status.ActiveRunners = maxRunners
 		status.NodeUnavailable = "runner PVC provisioning unavailable"
 		return status, nil
 	}
-	if guard != nil {
+	if !exact && guard != nil {
 		if err := b.checkNodeGuard(ctx, guard); err != nil {
 			// Capacity collection may pass through errors. A known zero-free snapshot
 			// keeps this guarded target closed even under that policy.
@@ -323,7 +334,7 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 			status.NodeUnavailable = err.Error()
 			return status, nil
 		}
-	} else if pinnedNode != "" {
+	} else if !exact && pinnedNode != "" {
 		// Pods pinned to one node by nodeSelector/nodeName can only run there,
 		// so that node's readiness gates this backend like an explicit guard.
 		if err := b.checkNodeGuard(ctx, &model.KubernetesNodeGuardConfig{NodeName: pinnedNode}); err != nil {
@@ -333,7 +344,7 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 		}
 	}
 	selector := url.QueryEscape(fmt.Sprintf("%s=%s,%s=%s", labelManagedBy, labelManagedByVal, labelBackend, b.name))
-	countGroup := group.Key != "" && len(group.Members) > 1
+	countGroup := !exact && group.Key != "" && len(group.Members) > 1
 	memberSet := map[string]struct{}{string(b.name): {}}
 	if countGroup {
 		selector = url.QueryEscape(fmt.Sprintf("%s=%s", labelManagedBy, labelManagedByVal))
@@ -355,11 +366,11 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 		if err := json.Unmarshal(body, &list); err != nil {
 			return backend.CapacityStatus{}, fmt.Errorf("decode runner pods in %s: %w", namespace, err)
 		}
-		if guard != nil && list.Items == nil {
+		if (exact || guard != nil) && list.Items == nil {
 			return backend.CapacityStatus{}, fmt.Errorf("runner inventory did not contain items")
 		}
 		for _, item := range list.Items {
-			if countGroup {
+			if exact || countGroup {
 				if _, ok := memberSet[item.Metadata.Labels[labelBackend]]; !ok {
 					continue
 				}

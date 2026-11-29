@@ -68,6 +68,12 @@ type CapacityStatus struct {
 	NodeUnavailable string
 }
 
+// RestartOccupancyBackend reports real occupied slots for this exact backend.
+// Shared provider capacity and synthetic admission denials are not occupancy.
+type RestartOccupancyBackend interface {
+	RestartOccupancy(context.Context) (int, error)
+}
+
 // LiveRunner is a provider runner that still holds a slot, with the identity
 // the broker recorded when it provisioned it.
 type LiveRunner struct {
