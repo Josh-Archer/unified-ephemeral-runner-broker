@@ -59,7 +59,7 @@ func TestWorkflowCapacityQueueSurvivesRestartAndDrains(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	service.ReconcileQueue(context.Background(), now)
 	got, _ := service.Get(pending.ID)
-	if got.State != model.StateReady || got.ID != pending.ID || !got.ExpiresAt.Equal(pending.ExpiresAt) {
+	if got.State != model.StateReady || got.ID != pending.ID || !got.ExpiresAt.Equal(now.Add(cfg.Pools[0].WebhookJobTimeout)) {
 		t.Fatalf("pending demand did not become ready: %+v", got)
 	}
 	if n := service.store.CountBackendActive(model.BackendKubernetes); n != 1 {
@@ -213,9 +213,119 @@ func TestWorkflowTierBlockedPrimaryAndFullFallbackKeepsDemand(t *testing.T) {
 			now = now.Add(2 * time.Second)
 			service.ReconcileQueue(context.Background(), now)
 			got, _ := service.Get(pending.ID)
-			if got.State != model.StateReady || got.SelectedBackend != model.BackendKubernetes || !got.ExpiresAt.Equal(pending.ExpiresAt) {
+			if got.State != model.StateReady || got.SelectedBackend != model.BackendKubernetes || !got.ExpiresAt.Equal(now.Add(cfg.Pools[0].WebhookJobTimeout)) {
 				t.Fatalf("fallback did not drain safely: %+v", got)
 			}
 		})
+	}
+}
+
+func TestWorkflowCapacityWaitDoesNotConsumeAcquiredRunnerLease(t *testing.T) {
+	ctx := context.Background()
+	cfg := workflowQueueConfig()
+	cfg.Pools[0].WebhookJobTimeout = 6 * time.Hour
+	service := NewService(cfg, backend.NewRegistry(testBackend{name: model.BackendKubernetes}), nil)
+	now := time.Now().UTC()
+	service.now = func() time.Time { return now }
+
+	first := ownershipAllocate(t, service, 7101)
+	queued := ownershipAllocate(t, service, 7102)
+	if queued.State != model.StatePending {
+		t.Fatalf("expected pending demand while the only slot is occupied: %+v", queued)
+	}
+	now = queued.ExpiresAt.Add(-24 * time.Minute)
+	service.ReconcileQueue(ctx, now)
+	pending, _ := service.Get(queued.ID)
+	if pending.State != model.StatePending || !pending.ExpiresAt.Equal(queued.ExpiresAt) {
+		t.Fatalf("a retry must retain the absolute capacity-acquisition deadline: %+v", pending)
+	}
+	if _, _, err := service.FinalizeWorkflowJob(ctx, 7101, "success", ownedRunner(first)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	service.ReconcileQueue(ctx, now)
+	acquiredAt := now
+	ready, _ := service.Get(queued.ID)
+	if ready.State != model.StateReady {
+		t.Fatalf("expected bounded queue to acquire a resource: %+v", ready)
+	}
+	now = now.Add(10 * time.Minute)
+	if claimed, found, err := service.ClaimWorkflowJob(ctx, 7102, ready.RunnerLabel, nil, ownedRunner(ready)); err != nil || !found || !claimed.IsClaimed() {
+		t.Fatalf("claim must bind the actual runner: %+v found=%t err=%v", claimed, found, err)
+	}
+	now = queued.ExpiresAt.Add(time.Second)
+	service.SweepExpired(now)
+	running, _ := service.Get(queued.ID)
+	if running.State != model.StateReady {
+		t.Fatalf("capacity wait expired active work: %v", running.State)
+	}
+	hardExpiry := acquiredAt.Add(cfg.Pools[0].WebhookJobTimeout)
+	if !running.ExpiresAt.Equal(hardExpiry) {
+		t.Fatalf("want acquired lease ending %s, got %s", hardExpiry, running.ExpiresAt)
+	}
+	now = hardExpiry.Add(-time.Second)
+	if _, _, err := service.ClaimWorkflowJob(ctx, 7102, ready.RunnerLabel, nil, ownedRunner(ready)); err != nil {
+		t.Fatal(err)
+	}
+	now = hardExpiry.Add(time.Second)
+	service.SweepExpired(now)
+	expired, _ := service.Get(queued.ID)
+	if expired.State != model.StateExpired {
+		t.Fatalf("duplicate active events must not renew the hard deadline: %v", expired.State)
+	}
+}
+
+func TestWorkflowCapacityWaitExpiresWithoutAcquiringRunner(t *testing.T) {
+	ctx := context.Background()
+	cfg := workflowQueueConfig()
+	service := NewService(cfg, backend.NewRegistry(testBackend{name: model.BackendKubernetes}), nil)
+	now := time.Now().UTC()
+	service.now = func() time.Time { return now }
+
+	first := ownershipAllocate(t, service, 7201)
+	queued := ownershipAllocate(t, service, 7202)
+	now = queued.ExpiresAt.Add(time.Second)
+	if _, _, err := service.FinalizeWorkflowJob(ctx, 7201, "success", ownedRunner(first)); err != nil {
+		t.Fatal(err)
+	}
+	service.ReconcileQueue(ctx, now)
+	expired, _ := service.Get(queued.ID)
+	if expired.State != model.StateExpired || service.store.CountBackendActive(model.BackendKubernetes) != 0 {
+		t.Fatalf("stale capacity wait must not acquire a runner: %+v", expired)
+	}
+}
+
+func TestWorkflowProvisionFailureDoesNotRenewQueueDeadline(t *testing.T) {
+	ctx := context.Background()
+	cfg := workflowQueueConfig()
+	cfg.Broker.Queue.MaxAttempts = 3
+	transient := backend.NewClassifiedError(backend.FailureReasonTransport, errors.New("synthetic transport failure"))
+	provider := &sequenceBackend{
+		testBackend: testBackend{name: model.BackendKubernetes},
+		errs:        []error{transient, transient, nil},
+	}
+	service := NewService(cfg, backend.NewRegistry(provider), nil)
+	now := time.Now().UTC()
+	service.now = func() time.Time { return now }
+	original := ownershipAllocate(t, service, 7301)
+	if original.State != model.StatePending || len(provider.errs) != 2 {
+		t.Fatalf("first provisioning failure must enqueue existing demand: %+v", original)
+	}
+
+	now = original.ExpiresAt.Add(-5 * time.Second)
+	service.ReconcileQueue(ctx, now)
+	requeued, _ := service.Get(original.ID)
+	if requeued.State != model.StatePending || len(provider.errs) != 1 || requeued.Attempts != 1 {
+		t.Fatalf("expected actual second provisioning failure followed by requeue: %+v", requeued)
+	}
+	if !requeued.ExpiresAt.Equal(original.ExpiresAt) {
+		t.Fatalf("provision failure extended pending cutoff from %s to %s", original.ExpiresAt, requeued.ExpiresAt)
+	}
+
+	now = original.ExpiresAt.Add(time.Second)
+	service.ReconcileQueue(ctx, now)
+	expired, _ := service.Get(original.ID)
+	if expired.State != model.StateExpired || len(provider.errs) != 1 {
+		t.Fatalf("queue expiry must precede another provider call: %+v", expired)
 	}
 }
