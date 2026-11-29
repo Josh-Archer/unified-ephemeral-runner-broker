@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/store"
@@ -1500,5 +1501,119 @@ func TestReconcileSkipCounterExportedBeforeFirstSkip(t *testing.T) {
 		if v := testutil.ToFloat64(m.skipped.WithLabelValues(unit)); v != 0 {
 			t.Fatalf("unit %s=%v", unit, v)
 		}
+	}
+}
+
+type nearDeadlineJobLister struct {
+	fakeWorkflowJobLister
+	rechecks int
+	noDelay  bool
+	active   bool
+}
+
+func (f *nearDeadlineJobLister) ListWorkflowJobs(ctx context.Context, repo string, runID int64) ([]github.WorkflowJob, error) {
+	if deadline, ok := ctx.Deadline(); ok && !f.noDelay {
+		timer := time.NewTimer(time.Until(deadline) - 25*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return f.fakeWorkflowJobLister.ListWorkflowJobs(ctx, repo, runID)
+}
+func (f *nearDeadlineJobLister) GetWorkflowJob(_ context.Context, _ string, jobID int64) (github.WorkflowJob, error) {
+	f.rechecks++
+	job := f.jobs["12"][0]
+	if job.ID != jobID {
+		return github.WorkflowJob{}, fmt.Errorf("wrong job %d", jobID)
+	}
+	if !f.active {
+		job.Status = "completed"
+		// GitHub listings eventually agree with the individual job endpoint.
+		f.jobs["12"] = []github.WorkflowJob{job}
+	}
+	return job, nil
+}
+
+func TestReconcileDefersLateAdmissionAndRechecksBeforeAllocating(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		t.Run(fmt.Sprintf("queued=%v", active), func(t *testing.T) {
+			labels := []string{"self-hosted", "uecb-full"}
+			service := newServiceWithConfig(func(pool *model.PoolConfig) {
+				if pool.Name == model.PoolFull {
+					pool.WebhookLabels = labels
+				}
+			})
+			server := newTestServer(t, service)
+			lister := &nearDeadlineJobLister{active: active, fakeWorkflowJobLister: fakeWorkflowJobLister{
+				repos: []string{"my-org/home"},
+				runs:  map[string][]int64{"my-org/home": {12}},
+				jobs:  map[string][]github.WorkflowJob{"12": {{ID: 99, RunID: 12, Status: "queued", Labels: labels}}},
+			}}
+			server.SetGitHubWebhook(GitHubWebhookOptions{WorkflowJobs: lister})
+			server.githubWebhook.recentTimeout = 250 * time.Millisecond
+			server.githubWebhook.deepTimeout = 250 * time.Millisecond
+			ctx := context.Background()
+			got, err := server.ReconcileQueuedGitHubJobs(ctx)
+			if err != nil || got != 0 || len(service.Store().List()) != 0 || lister.rechecks != 0 {
+				t.Fatalf("late scan allocated=%d err=%v stored=%d rechecks=%d", got, err, len(service.Store().List()), lister.rechecks)
+			}
+			if len(server.githubWebhook.reconcile.cutoffs) != 0 {
+				t.Fatal("deliberate deferral counted against deadline cutoff")
+			}
+			want := 0
+			if active {
+				want = 1
+			}
+			got, err = server.ReconcileQueuedGitHubJobs(ctx)
+			if err != nil || got != want || len(service.Store().List()) != want || lister.rechecks == 0 {
+				t.Fatalf("fresh scan allocated=%d err=%v stored=%d rechecks=%d; want %d allocations", got, err, len(service.Store().List()), lister.rechecks, want)
+			}
+			if got, err := server.ReconcileQueuedGitHubJobs(ctx); err != nil || got != 0 || len(service.Store().List()) != want {
+				t.Fatalf("repeated scan allocated=%d err=%v stored=%d", got, err, len(service.Store().List()))
+			}
+		})
+	}
+}
+
+func TestReconcileRetriesTypedRegistrationDeferralOnFreshCycle(t *testing.T) {
+	labels := []string{"self-hosted", "uecb-full"}
+	service := newServiceWithConfig(func(pool *model.PoolConfig) {
+		if pool.Name == model.PoolFull {
+			pool.WebhookLabels = labels
+		}
+	})
+	fake := &sequenceBackend{testBackend: testBackend{name: model.BackendARC}, errs: []error{fmt.Errorf("wrapped safe rejection: %w", github.ErrJITRegistrationDeferred)}}
+	service.registry = backend.NewRegistry(fake)
+	server := newTestServer(t, service)
+	lister := &nearDeadlineJobLister{noDelay: true, active: true, fakeWorkflowJobLister: fakeWorkflowJobLister{
+		repos: []string{"my-org/home"},
+		runs:  map[string][]int64{"my-org/home": {12}},
+		jobs:  map[string][]github.WorkflowJob{"12": {{ID: 99, RunID: 12, Status: "queued", Labels: labels}}},
+	}}
+	server.SetGitHubWebhook(GitHubWebhookOptions{WorkflowJobs: lister})
+	ctx := context.Background()
+	if got, err := server.ReconcileQueuedGitHubJobs(ctx); got != 0 || err != nil || lister.rechecks != 0 {
+		t.Fatalf("typed deferral should be quiet and not retried by other scan: got %d, err %v, rechecks %d", got, err, lister.rechecks)
+	}
+	state := &server.githubWebhook.reconcile
+	if state.deferredRecent.jobID != 99 || state.deferredDeep.jobID != 0 || len(state.cutoffs) != 0 {
+		t.Fatalf("wanted one continuation and no cutoff, recent %+v deep %+v cutoffs %v", state.deferredRecent, state.deferredDeep, state.cutoffs)
+	}
+	previous, ok := service.findByWorkflowJobID(99)
+	if !ok || previous.State != model.StateFailed {
+		t.Fatalf("deferral should release its temporary reservation: allocation %+v, found %v", previous, ok)
+	}
+	if got, err := server.ReconcileQueuedGitHubJobs(ctx); got != 1 || err != nil || lister.rechecks != 1 {
+		t.Fatalf("new scan should register after exactly one fresh status read: got %d, err %v, rechecks %d", got, err, lister.rechecks)
+	}
+	current, ok := service.findByWorkflowJobID(99)
+	if !ok || current.State != model.StateReady || current.ID == previous.ID {
+		t.Fatalf("expected one fresh Ready allocation: current %+v, found %v", current, ok)
+	}
+	if got, err := server.ReconcileQueuedGitHubJobs(ctx); got != 0 || err != nil {
+		t.Fatalf("idempotent follow-up: got %d, err %v", got, err)
 	}
 }

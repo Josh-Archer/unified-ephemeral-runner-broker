@@ -552,3 +552,29 @@ func TestListRepositoriesUsesConditionalRequests(t *testing.T) {
 		t.Fatalf("conditional 304s=%d requests=%d, want a second call with If-None-Match", condition, requests)
 	}
 }
+
+func TestGenerateJITConfigReconcileFloorPreventsPostAfterTokenLookup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s %s with insufficient JIT time", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	client := NewClient(func(ctx context.Context) (string, error) {
+		deadline, _ := ctx.Deadline()
+		timer := time.NewTimer(time.Until(deadline) - 25*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "mock", nil
+		}
+	}, nil).WithBaseURL(server.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	repo := model.GitHubScope{Type: model.GitHubScopeRepository, Owner: "owner", Repository: "repo"}
+	_, err := client.GenerateJITConfig(WithJITMinimumTime(ctx, 50*time.Millisecond), repo, "", "runner", nil)
+	if !errors.Is(err, ErrJITRegistrationDeferred) || client.APICalls() != 0 {
+		t.Fatalf("got err=%v api_calls=%d; want local rejection before POST", err, client.APICalls())
+	}
+}

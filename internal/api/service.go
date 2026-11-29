@@ -16,6 +16,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/budget"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/capacity"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/quality"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/scheduler"
@@ -1158,8 +1159,11 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		s.observer.ObserveRegistrationLatency(pool.Name, selected, launchLatency)
 		if err != nil {
 			endSpan(provisionSpan, err)
-			s.recordBackendFailure(pool, selected, err, s.now())
-			s.recordQualityFailure(pool.Name, selected, backend.IsCapacityExhausted(err))
+			jitDeferred := errors.Is(err, github.ErrJITRegistrationDeferred)
+			if !jitDeferred {
+				s.recordBackendFailure(pool, selected, err, s.now())
+				s.recordQualityFailure(pool.Name, selected, backend.IsCapacityExhausted(err))
+			}
 			// Cancel may have already released capacity and marked the allocation
 			// terminal while provision was in flight. Only release/fail when the
 			// reservation is still ours.
@@ -1174,6 +1178,12 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				if isTerminalAllocationState(abandoned.State) {
 					return abandoned, err
 				}
+			}
+			if jitDeferred {
+				// No external registration was attempted. Keep the ordinary
+				// reservation release above, but do not fall back or penalize
+				// a healthy backend for an exhausted polling deadline.
+				return model.AllocationStatus{}, err
 			}
 			if backend.IsCapacityExhausted(err) {
 				capacityFallback = selected
