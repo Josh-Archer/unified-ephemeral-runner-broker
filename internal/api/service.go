@@ -1069,6 +1069,12 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		})
 
 		allocation := s.prepareAllocation(ctx, request, existing, pool.Name, selected, timeout)
+		retryReservation := allocation
+		if request.WorkflowJobID > 0 && existing.State == model.StatePending && !existing.ExpiresAt.IsZero() {
+			// Acquiring a runner starts its execution lease. If acquisition
+			// fails and returns to demand, keep the original queue deadline.
+			retryReservation.ExpiresAt = existing.ExpiresAt
+		}
 		allocationID = allocation.ID
 
 		if err := s.saveReservedAllocation(allocation, pool); err != nil {
@@ -1214,7 +1220,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					_ = s.store.Delete(allocation.ID)
 					existing = model.AllocationStatus{}
 				} else {
-					existing = allocation
+					existing = retryReservation
 					existing.State = model.StatePending
 					existing.Error = err.Error()
 				}
@@ -1231,7 +1237,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					_ = s.store.Delete(allocation.ID)
 					existing = model.AllocationStatus{}
 				} else {
-					existing = allocation
+					existing = retryReservation
 					existing.State = model.StatePending
 					existing.Error = err.Error()
 				}
@@ -1239,7 +1245,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					continue
 				}
 			}
-			if queued, ok := s.queueAllocation(ctx, request, pool.Name, selected, err, allocation); ok {
+			if queued, ok := s.queueAllocation(ctx, request, pool.Name, selected, err, retryReservation); ok {
 				result = "queued"
 				return queued, nil
 			}
@@ -1313,7 +1319,9 @@ func (s *Service) prepareAllocation(ctx context.Context, request model.Allocatio
 	allocation.PriorityClass = request.PriorityClass
 	allocation.RequestedLabels = append([]string(nil), request.Labels...)
 	allocation.Metadata = map[string]string{backend.MetadataLaunchModeKey: launchModeCold}
-	if request.WorkflowJobID == 0 || existing.ID == "" || allocation.ExpiresAt.IsZero() {
+	if request.WorkflowJobID == 0 || existing.ID == "" || existing.State == model.StatePending || allocation.ExpiresAt.IsZero() {
+		// The pending deadline bounds acquisition, not the acquired runner.
+		// Start one fixed job lease on reservation; do not renew at claim.
 		allocation.ExpiresAt = s.now().Add(timeout)
 	}
 	allocation.RetryAfter = time.Time{}
