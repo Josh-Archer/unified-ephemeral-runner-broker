@@ -237,7 +237,8 @@ type reconcileState struct {
 	// empty store (state reset) reopens the deep scan immediately.
 	sawAllocations bool
 	// lastDeepSpent is the deep scan's call count in the last cycle.
-	lastDeepSpent int64
+	lastDeepSpent                int64
+	deferredRecent, deferredDeep deferredWorkflowJob
 	// cutoffs counts consecutive deadline cutoffs per scan unit, keyed
 	// "repo#runID@window" for a run's check and "repo@window" for a repo's
 	// run listing (one count per scan); reset when that unit finishes.
@@ -672,14 +673,15 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 	// is recovered within one reconcile interval. It then visits each other
 	// repository at most once per cycle.
 	state.recent.remaining = len(rest)
-	recentCtx, cancelRecent := context.WithTimeout(ctx, h.timeout(h.recentTimeout, reconcileRecentTimeout))
-	var recentErr error
-	if len(priority) > 0 {
+	recentDuration := h.timeout(h.recentTimeout, reconcileRecentTimeout)
+	recentCtx, cancelRecent := context.WithTimeout(ctx, recentDuration)
+	recentErr := run.resumeDeferred(recentCtx, &state.deferredRecent, recentLimit, recentDuration)
+	if recentErr == nil && len(priority) > 0 {
 		pri := repoScanner{remaining: len(priority)}
-		recentErr = run.scan(recentCtx, &pri, priority, now.Add(-reconcileRecentWindow), reconcileRecentWindow, recentLimit)
+		recentErr = run.scan(recentCtx, &state.deferredRecent, recentDuration, &pri, priority, now.Add(-reconcileRecentWindow), reconcileRecentWindow, recentLimit)
 	}
 	if recentErr == nil && len(rest) > 0 {
-		recentErr = run.scan(recentCtx, &state.recent, rest, now.Add(-reconcileRecentWindow), reconcileRecentWindow, recentLimit)
+		recentErr = run.scan(recentCtx, &state.deferredRecent, recentDuration, &state.recent, rest, now.Add(-reconcileRecentWindow), reconcileRecentWindow, recentLimit)
 	}
 	cancelRecent()
 	recentSpent := budget.spent()
@@ -691,12 +693,17 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 	var deepErr error
 	deepSpent := int64(0)
 	if state.deepOpen && ctx.Err() == nil && !errors.Is(recentErr, ErrReconcileRateLimited) {
-		deepCtx, cancelDeep := context.WithTimeout(ctx, h.timeout(h.deepTimeout, reconcileDeepTimeout))
+		deepDuration := h.timeout(h.deepTimeout, reconcileDeepTimeout)
+		deepCtx, cancelDeep := context.WithTimeout(ctx, deepDuration)
 		deepSince := now.Add(-reconcileRunWindow)
 		if state.deepAllAges {
 			deepSince = time.Time{} // every queued run, regardless of age
 		}
-		deepErr = run.scan(deepCtx, &state.deep, repos, deepSince, reconcileRunWindow, deepScanLimit(recentSpent))
+		deepLimit := deepScanLimit(recentSpent)
+		deepErr = run.resumeDeferred(deepCtx, &state.deferredDeep, deepLimit, deepDuration)
+		if deepErr == nil {
+			deepErr = run.scan(deepCtx, &state.deferredDeep, deepDuration, &state.deep, repos, deepSince, reconcileRunWindow, deepLimit)
+		}
 		cancelDeep()
 		deepSpent = budget.spent() - recentSpent
 		if deepErr == nil && state.deep.remaining <= 0 {
@@ -709,7 +716,7 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 	log.Printf("github reconcile: cycle done (%d API calls: recent %d, deep %d; deep open=%v at repo %d %q run %d, %d repos left; allocated=%d)",
 		budget.spent(), recentSpent, deepSpent, state.deepOpen, state.deep.cursor, state.deep.repo, state.deep.pos, state.deep.remaining, run.allocated)
 	for _, err := range []error{recentErr, deepErr} {
-		if err != nil && !errors.Is(err, errReconcileBudgetSpent) && !errors.Is(err, context.DeadlineExceeded) {
+		if err != nil && !errors.Is(err, errReconcileBudgetSpent) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errReconcileAdmissionDeferred) {
 			return run.allocated, err
 		}
 	}
@@ -729,6 +736,8 @@ func (h *githubWebhookHandler) logScanStop(name string, err error, budget *cycle
 		h.metrics.budget.Inc()
 		log.Printf("github reconcile: %s scan stopped at its API call share (%d calls, cycle total %d, budget %d); recent resumes at repo %d, deep at repo %d %q run %d next cycle",
 			name, spent, budget.spent(), reconcileCallBudget, state.recent.cursor, state.deep.cursor, state.deep.repo, state.deep.pos)
+	case errors.Is(err, errReconcileAdmissionDeferred):
+		log.Printf("github reconcile: %s scan deferred admission after %d calls; candidate is rechecked first next cycle", name, spent)
 	case errors.Is(err, context.DeadlineExceeded):
 		log.Printf("github reconcile: %s scan hit its deadline after %d calls; it resumes at the same repo and run next cycle", name, spent)
 	}
@@ -1069,7 +1078,7 @@ func (r *reconcileRun) keepErr(err error) {
 // budget, rate limit or context stops it. A repository or run is marked done
 // only after its work finished; when ctx ends mid-call the cursor stays put and
 // the next cycle retries the same repository or run.
-func (r *reconcileRun) scan(ctx context.Context, sc *repoScanner, repos []string, since time.Time, window time.Duration, limit int64) error {
+func (r *reconcileRun) scan(ctx context.Context, deferred *deferredWorkflowJob, duration time.Duration, sc *repoScanner, repos []string, since time.Time, window time.Duration, limit int64) error {
 	h := r.h
 	lister := h.opts.WorkflowJobs
 	for sc.remaining > 0 || sc.repo != "" {
@@ -1116,7 +1125,9 @@ func (r *reconcileRun) scan(ctx context.Context, sc *repoScanner, repos []string
 			// cutoffs of a shared run, and one scan skipping it must not
 			// reset the other's count.
 			key := fmt.Sprintf("%s#%d@%s", sc.repo, runID, window)
-			r.processRun(ctx, sc.repo, runID)
+			if r.processRun(ctx, deferred, duration, sc.repo, runID) {
+				return errReconcileAdmissionDeferred
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				if r.cutoff("run", key) {
 					sc.pos++ // skip a run that keeps hanging
@@ -1132,20 +1143,21 @@ func (r *reconcileRun) scan(ctx context.Context, sc *repoScanner, repos []string
 	return nil
 }
 
-func (r *reconcileRun) processRun(ctx context.Context, repository string, runID int64) {
+// processRun reports deliberate admission deferral separately from an actual deadline.
+func (r *reconcileRun) processRun(ctx context.Context, deferred *deferredWorkflowJob, duration time.Duration, repository string, runID int64) bool {
 	h := r.h
 	if decision, ok := h.cachedRunDecision(repository, runID); ok && decision.reason == "actor_not_allowed" {
 		r.noteQueued(decision.queuedSince)
-		return
+		return false
 	}
 	jobs, err := h.opts.WorkflowJobs.ListWorkflowJobs(ctx, repository, runID)
 	if ctx.Err() != nil {
-		return // the caller retries this run next cycle
+		return false // the caller retries this run next cycle
 	}
 	if err != nil {
 		if !errors.Is(err, github.ErrPageCapReached) {
 			r.keepErr(err)
-			return
+			return false
 		}
 		h.metrics.pageCap.WithLabelValues("jobs").Inc()
 		log.Printf("github reconcile WARNING: %s run %d hit the job page cap (%d pages); its remaining jobs were skipped", repository, runID, github.MaxWorkflowJobPages)
@@ -1172,12 +1184,33 @@ func (r *reconcileRun) processRun(ctx context.Context, repository string, runID 
 		if job.RunID == 0 {
 			job.RunID = runID
 		}
+		// Interleaved recent/deep scans may both discover this job. Once
+		// deferred, only its owning scan should retry it next cycle.
+		if job.ID == h.reconcile.deferredRecent.jobID || job.ID == h.reconcile.deferredDeep.jobID {
+			continue
+		}
+		if _, supported := h.opts.WorkflowJobs.(workflowJobGetter); supported && reconcileAdmissionTooLate(ctx, duration) {
+			// Do not spend the one continuation slot on a job already covered;
+			// on-time candidates keep the ordinary allocation path unchanged.
+			if live, found := h.service.findByWorkflowJobID(job.ID); found && !isTerminalAllocationState(live.State) {
+				continue
+			}
+			*deferred = deferredWorkflowJob{repository: repository, jobID: job.ID}
+			h.noteRunQueuedSince(repository, runID, oldest)
+			return true
+		}
+
 		payload := workflowJobPayload{Action: "queued"}
 		payload.WorkflowJob.ID = job.ID
 		payload.WorkflowJob.RunID = job.RunID
 		payload.WorkflowJob.Labels = job.Labels
 		payload.Repository.FullName = repository
-		result, _, err := h.process(ctx, payload)
+		result, _, err := h.process(github.WithJITMinimumTime(ctx, reconcileAdmissionFloor(duration)), payload)
+		if _, supported := h.opts.WorkflowJobs.(workflowJobGetter); supported && errors.Is(err, github.ErrJITRegistrationDeferred) {
+			*deferred = deferredWorkflowJob{repository: repository, jobID: job.ID}
+			h.noteRunQueuedSince(repository, runID, oldest)
+			return true
+		}
 		if err != nil {
 			r.keepErr(fmt.Errorf("reconcile %s job %d: %w", repository, job.ID, err))
 			continue
@@ -1187,6 +1220,76 @@ func (r *reconcileRun) processRun(ctx context.Context, repository string, runID 
 		}
 	}
 	h.noteRunQueuedSince(repository, runID, oldest)
+	return false
+}
+
+var errReconcileAdmissionDeferred = errors.New("reconcile queued job admission deferred")
+
+type deferredWorkflowJob struct {
+	repository string
+	jobID      int64
+}
+
+func reconcileAdmissionFloor(duration time.Duration) time.Duration {
+	// Reserve at most one fifth of a scan (5s in production); short test
+	// deadlines retain the same ratio. The parent deadline always wins.
+	return min(5*time.Second, duration/5)
+}
+
+func reconcileAdmissionTooLate(ctx context.Context, duration time.Duration) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < reconcileAdmissionFloor(duration)
+}
+
+// Resume at most one candidate per scan before any potentially slow list call.
+// Re-fetch current queue status and labels; never allocate from a stale list.
+func (r *reconcileRun) resumeDeferred(ctx context.Context, slot *deferredWorkflowJob, limit int64, duration time.Duration) error {
+	if slot.jobID == 0 {
+		return nil
+	}
+	if err := r.budget.take(ctx, limit); err != nil {
+		return err
+	}
+	if reconcileAdmissionTooLate(ctx, duration) {
+		return errReconcileAdmissionDeferred
+	}
+	candidate := *slot
+	// A candidate gets one priority attempt. A failed or hung status read
+	// must not permanently block the normal cursor; ordinary discovery
+	// and the terminal-allocation rescue still cover it.
+	*slot = deferredWorkflowJob{}
+	getter := r.h.opts.WorkflowJobs.(workflowJobGetter)
+	// Reserve part of the fresh scan for normal discovery if this candidate
+	// itself hangs. The ordinary cursor can still make progress.
+	ctx, cancel := context.WithTimeout(ctx, duration/2)
+	defer cancel()
+	job, err := getter.GetWorkflowJob(ctx, candidate.repository, candidate.jobID)
+	if err != nil {
+		r.keepErr(fmt.Errorf("recheck deferred job %s#%d: %w", candidate.repository, candidate.jobID, err))
+		return nil
+	}
+	if job.ID != candidate.jobID || job.Status != "queued" || job.RunID <= 0 {
+		return nil
+	}
+	if reconcileAdmissionTooLate(ctx, duration) {
+		return nil
+	}
+	payload := workflowJobPayload{Action: "queued"}
+	payload.WorkflowJob.ID, payload.WorkflowJob.RunID = job.ID, job.RunID
+	payload.WorkflowJob.Labels = job.Labels
+	payload.Repository.FullName = candidate.repository
+	result, _, err := r.h.process(github.WithJITMinimumTime(ctx, reconcileAdmissionFloor(duration)), payload)
+	if errors.Is(err, github.ErrJITRegistrationDeferred) {
+		// This priority attempt did not send a POST either. Allow normal
+		// discovery to advance rather than reinserting a monopolizing item.
+		return nil
+	}
+	if err != nil {
+		r.keepErr(fmt.Errorf("reconcile deferred job %s#%d: %w", candidate.repository, candidate.jobID, err))
+	} else if result["status"] == "allocated" {
+		r.allocated++
+	}
+	return nil
 }
 
 func jobQueuedAt(job github.WorkflowJob) time.Time {
@@ -1247,6 +1350,11 @@ func (r *reconcileRun) rescueTerminalQueuedJobs(ctx context.Context, callLimit i
 		}
 		jobID := status.Request.WorkflowJobID
 		if _, dup := seen[jobID]; dup {
+			continue
+		}
+		// A late registration already has a bounded priority recheck in
+		// its own scan; do not retry it first in the terminal rescue lane.
+		if jobID == r.h.reconcile.deferredRecent.jobID || jobID == r.h.reconcile.deferredDeep.jobID {
 			continue
 		}
 		// Skip when a non-terminal allocation already covers the job.

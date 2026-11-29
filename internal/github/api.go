@@ -629,6 +629,18 @@ func (c *Client) doBytes(ctx context.Context, method, path string, extra http.He
 	return status, hdr, data, err
 }
 
+// ErrJITRegistrationDeferred means no JIT HTTP request was sent because
+// the polling caller's minimum time was already exhausted.
+var ErrJITRegistrationDeferred = errors.New("insufficient reconcile deadline for JIT registration")
+
+type jitMinimumTimeKey struct{}
+
+// WithJITMinimumTime reserves a useful registration window for polling
+// callers. Normal webhook/API allocations do not set this floor.
+func WithJITMinimumTime(ctx context.Context, floor time.Duration) context.Context {
+	return context.WithValue(ctx, jitMinimumTimeKey{}, floor)
+}
+
 func (c *Client) doBytesOnce(ctx context.Context, method, path string, extra http.Header, body any, want ...int) (int, http.Header, []byte, error) {
 	if c == nil || c.token == nil {
 		return 0, nil, nil, errors.New("github client is not configured")
@@ -637,7 +649,6 @@ func (c *Client) doBytesOnce(ctx context.Context, method, path string, extra htt
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	c.apiCalls.Add(1)
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -661,6 +672,14 @@ func (c *Client) doBytesOnce(ctx context.Context, method, path string, extra htt
 			req.Header.Add(key, value)
 		}
 	}
+	if method == http.MethodPost && strings.HasSuffix(path, "/actions/runners/generate-jitconfig") {
+		if floor, marked := ctx.Value(jitMinimumTimeKey{}).(time.Duration); marked {
+			if deadline, limited := ctx.Deadline(); limited && time.Until(deadline) < floor {
+				return 0, nil, nil, ErrJITRegistrationDeferred
+			}
+		}
+	}
+	c.apiCalls.Add(1)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, nil, err
