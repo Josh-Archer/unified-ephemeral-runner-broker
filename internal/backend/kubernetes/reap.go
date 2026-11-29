@@ -15,7 +15,8 @@ import (
 )
 
 // ReapUnschedulablePods deletes broker-owned runner pods that have stayed
-// Pending with PodScheduled=False/Unschedulable longer than timeout. Only pods
+// Pending with PodScheduled=False/Unschedulable longer than timeout, or have an
+// explicitly configured PVC that failed to provision. Only pods
 // carrying this backend's ownership labels are touched. Delete 404 is treated
 // as already reaped so a restart can retry safely.
 func (b *Backend) ReapUnschedulablePods(ctx context.Context, now time.Time, timeout time.Duration) ([]backend.UnschedulablePod, error) {
@@ -25,14 +26,19 @@ func (b *Backend) ReapUnschedulablePods(ctx context.Context, now time.Time, time
 	if now.IsZero() {
 		now = time.Now()
 	}
-	namespaces := map[string]struct{}{}
+	namespaces := map[string]map[string]bool{}
 	for _, pool := range b.cfg.Pools {
 		cfg, ok := pool.Backends[b.name]
 		if !ok || !cfg.Enabled {
 			continue
 		}
 		if ns := b.namespace(cfg); ns != "" {
-			namespaces[ns] = struct{}{}
+			if namespaces[ns] == nil {
+				namespaces[ns] = map[string]bool{}
+			}
+			if cfg.Kubernetes != nil && cfg.Kubernetes.EphemeralStorageClass != "" {
+				namespaces[ns][cfg.Kubernetes.EphemeralStorageClass] = true
+			}
 		}
 	}
 	if len(namespaces) == 0 {
@@ -40,7 +46,7 @@ func (b *Backend) ReapUnschedulablePods(ctx context.Context, now time.Time, time
 	}
 	selector := url.QueryEscape(fmt.Sprintf("%s=%s,%s=%s", labelManagedBy, labelManagedByVal, labelBackend, b.name))
 	var reaped []backend.UnschedulablePod
-	for namespace := range namespaces {
+	for namespace, classes := range namespaces {
 		code, body, err := b.api.Do(ctx, http.MethodGet, podsPath(namespace, "")+"?labelSelector="+selector, nil)
 		if err != nil {
 			return reaped, err
@@ -52,18 +58,45 @@ func (b *Backend) ReapUnschedulablePods(ctx context.Context, now time.Time, time
 		if err := json.Unmarshal(body, &list); err != nil {
 			return reaped, fmt.Errorf("decode runner pods in %s: %w", namespace, err)
 		}
+		var storageStates map[string]claimProvisioningState
+		if len(classes) > 0 {
+			storageStates, err = b.storageStates(ctx, namespace, classes, list, now, timeout)
+			if err != nil {
+				return reaped, fmt.Errorf("inspect runner PVCs in %s: %w", namespace, err)
+			}
+			for _, state := range storageStates {
+				if state == claimProvisioningFailed {
+					b.blockStorage(now)
+					break
+				}
+			}
+		}
 		for _, item := range list.Items {
 			if !b.ownsPod(item.Metadata.Labels, item.Metadata.Name) {
 				continue
 			}
-			since, ok := unschedulableSince(item.Status.Phase, item.Status.Conditions, item.Metadata.CreationTimestamp)
-			if !ok || since.IsZero() || now.Sub(since) < timeout {
+			state := storageStates[item.Metadata.UID]
+			if state == claimProvisioning {
 				continue
 			}
-			code, body, err := b.api.Do(ctx, http.MethodDelete, podsPath(namespace, item.Metadata.Name), nil)
+			since, ok := unschedulableSince(item.Status.Phase, item.Status.Conditions, item.Metadata.CreationTimestamp)
+			storageFailure := state == claimProvisioningFailed
+			if !storageFailure && (!ok || since.IsZero() || now.Sub(since) < timeout) {
+				continue
+			}
+			var options any
+			if storageFailure {
+				options = map[string]any{"preconditions": map[string]string{
+					"uid": item.Metadata.UID, "resourceVersion": item.Metadata.ResourceVersion,
+				}}
+			}
+			code, body, err := b.api.Do(ctx, http.MethodDelete, podsPath(namespace, item.Metadata.Name), options)
 			switch {
 			case err != nil:
 				return reaped, err
+			case code == http.StatusConflict && storageFailure:
+				// The pod changed after the inventory. Check its state next pass.
+				continue
 			case code == http.StatusNotFound:
 				// Already gone; still report so the allocation can be released.
 			case code < 200 || code >= 300:
@@ -78,10 +111,11 @@ func (b *Backend) ReapUnschedulablePods(ctx context.Context, now time.Time, time
 				jobID, _ = strconv.ParseInt(raw, 10, 64)
 			}
 			reaped = append(reaped, backend.UnschedulablePod{
-				AllocationID:  allocationID,
-				Pool:          model.PoolName(strings.TrimSpace(item.Metadata.Labels[labelPool])),
-				Repository:    strings.TrimSpace(item.Metadata.Annotations[annotationRepository]),
-				WorkflowJobID: jobID,
+				StorageFailure: storageFailure,
+				AllocationID:   allocationID,
+				Pool:           model.PoolName(strings.TrimSpace(item.Metadata.Labels[labelPool])),
+				Repository:     strings.TrimSpace(item.Metadata.Annotations[annotationRepository]),
+				WorkflowJobID:  jobID,
 				Metadata: map[string]string{
 					"namespace": namespace,
 					"pod_name":  item.Metadata.Name,

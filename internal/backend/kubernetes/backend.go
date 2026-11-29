@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
@@ -70,6 +71,10 @@ type Backend struct {
 	cfg       model.BrokerConfig
 	api       API
 	registrar Registrar
+
+	storageMu      sync.Mutex
+	storageRetryAt time.Time
+	storageProbe   string
 }
 
 // New returns the backend. api may be nil when the broker runs outside
@@ -96,6 +101,10 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		return backend.ProvisionedRunner{}, fmt.Errorf("backend %s is not configured for pool %s", b.name, allocation.Pool)
 	}
 	backendCfg := pool.Backends[b.name]
+	if b.storageUnavailable(time.Now()) {
+		return backend.ProvisionedRunner{}, backend.NewAllocationError(
+			fmt.Errorf("backend %s runner PVC provisioning unavailable", b.name), backend.ErrBackendCapacityExhausted, true)
+	}
 	if backendCfg.Kubernetes != nil && backendCfg.Kubernetes.NodeGuard != nil {
 		capacity, err := b.Capacity(ctx)
 		if err != nil || backend.FreeSlots(capacity) == 0 {
@@ -129,6 +138,10 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 
 	if b.registrar == nil {
 		return backend.ProvisionedRunner{}, fmt.Errorf("backend %s needs a GitHub client to register runners", b.name)
+	}
+	if !b.admitStorageProbe(b.namespace(backendCfg)+"/"+podName(allocation.ID), time.Now()) {
+		return backend.ProvisionedRunner{}, backend.NewAllocationError(
+			fmt.Errorf("backend %s runner PVC provisioning unavailable", b.name), backend.ErrBackendCapacityExhausted, true)
 	}
 
 	runnerLabel := backend.DefaultRunnerLabel(b.name, allocation.ID)
@@ -297,6 +310,11 @@ func (b *Backend) Capacity(ctx context.Context) (result backend.CapacityStatus, 
 	}
 
 	status := backend.CapacityStatus{MaxRunners: maxRunners}
+	if b.storageUnavailable(time.Now()) {
+		status.ActiveRunners = maxRunners
+		status.NodeUnavailable = "runner PVC provisioning unavailable"
+		return status, nil
+	}
 	if guard != nil {
 		if err := b.checkNodeGuard(ctx, guard); err != nil {
 			// Capacity collection may pass through errors. A known zero-free snapshot
@@ -493,6 +511,8 @@ type podList struct {
 	Items []struct {
 		Metadata struct {
 			Name              string            `json:"name"`
+			UID               string            `json:"uid"`
+			ResourceVersion   string            `json:"resourceVersion"`
 			Namespace         string            `json:"namespace"`
 			DeletionTimestamp string            `json:"deletionTimestamp"`
 			CreationTimestamp time.Time         `json:"creationTimestamp"`

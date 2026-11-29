@@ -108,18 +108,19 @@ type FinishedRunnerBackend interface {
 	FinishedRunners(ctx context.Context) ([]FinishedRunner, error)
 }
 
-// UnschedulablePod is a broker-owned runner pod the scheduler rejected.
+// UnschedulablePod is a broker-owned runner pod blocked on scheduling or storage.
 type UnschedulablePod struct {
-	AllocationID  string
-	Pool          model.PoolName
-	Repository    string
-	WorkflowJobID int64
-	Metadata      map[string]string
+	AllocationID   string
+	Pool           model.PoolName
+	Repository     string
+	WorkflowJobID  int64
+	Metadata       map[string]string
+	StorageFailure bool
 }
 
 // UnschedulableReaper deletes broker-owned pods that have stayed
-// Pending/Unschedulable past a timeout so their allocations can be released
-// and the job retried on another backend.
+// blocked on scheduling or storage so their allocations can be released and
+// the job retried on another backend.
 type UnschedulableReaper interface {
 	ReapUnschedulablePods(ctx context.Context, now time.Time, timeout time.Duration) ([]UnschedulablePod, error)
 }

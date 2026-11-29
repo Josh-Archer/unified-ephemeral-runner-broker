@@ -17,6 +17,7 @@ import (
 const defaultUnschedulableTimeout = 2 * time.Minute
 
 const unschedulableRunnerError = "runner pod unschedulable"
+const runnerStorageFailureError = "runner PVC provisioning unavailable"
 
 func (s *Service) unschedulableTimeout() time.Duration {
 	if s.cfg.Broker.UnschedulableTimeout < 0 {
@@ -75,7 +76,6 @@ func (s *Service) ReconcileUnschedulablePods(ctx context.Context, now time.Time)
 					"backend": string(backendName),
 					"error":   err.Error(),
 				})
-				continue
 			}
 			for _, pod := range pods {
 				s.releaseUnschedulablePod(ctx, backendName, pod)
@@ -107,6 +107,9 @@ func (s *Service) releaseUnschedulablePod(ctx context.Context, backendName model
 			}
 			if status.SelectedBackend == backendName && isActiveAllocationState(status.State) {
 				request := completionRequest{State: "failed", Error: unschedulableRunnerError}
+				if pod.StorageFailure {
+					request.Error = runnerStorageFailureError
+				}
 				if _, _, err := s.Complete(ctx, status.ID, request); err != nil && !errors.Is(err, ErrAllocationAlreadyCompleted) {
 					logAllocationEvent(ctx, "unschedulable_pod_release_failed", map[string]string{
 						"allocation_id": allocationIDLabel(status.ID),
@@ -152,7 +155,8 @@ func (s *Service) untriedLocalBackends(pool model.PoolConfig, request model.Allo
 		if status.Pool == pool.Name && status.Request != nil &&
 			status.Request.WorkflowJobID == request.WorkflowJobID &&
 			strings.EqualFold(status.TargetRepository(), request.TargetRepository) &&
-			status.State == model.StateFailed && status.Error == unschedulableRunnerError {
+			status.State == model.StateFailed &&
+			(status.Error == unschedulableRunnerError || status.Error == runnerStorageFailureError) {
 			failed[status.SelectedBackend] = true
 		}
 	}
