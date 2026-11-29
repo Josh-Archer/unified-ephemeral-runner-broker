@@ -990,10 +990,11 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 
 	// Preserve warm starts among the selected lane. ARC remains preferred even
 	// when a cloud backend currently has a warm allocation.
+	var warmPreference model.BackendName
 	if request.Backend == nil {
 		if preferred, ok := s.preferredWarmBackend(reservePool); ok && !preReserved {
-			request.Backend = &preferred
-			reserveRequest = request
+			warmPreference = preferred
+			reserveRequest.Backend = &warmPreference
 		}
 	}
 
@@ -1009,6 +1010,19 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				err = nil
 			} else {
 				selected, err = s.reserve(reservePool, reserveRequest)
+			}
+			if warmPreference != "" {
+				preferred := warmPreference
+				// A warm preference applies only to this selection attempt. It is
+				// not a caller pin and must never be persisted on queued demand.
+				warmPreference = ""
+				reserveRequest.Backend = nil
+				if errors.Is(err, scheduler.ErrNoCapacity) {
+					if alternatives := localReservationFallback(reservePool, preferred); len(alternatives.Backends) > 0 {
+						reservePool = alternatives
+						continue
+					}
+				}
 			}
 			if err != nil {
 				if errors.Is(err, scheduler.ErrNoCapacity) {
@@ -1097,6 +1111,16 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		if err := s.saveReservedAllocation(allocation, pool); err != nil {
 			s.release(context.Background(), pool, selected, allocation)
 			if errors.Is(err, store.ErrNoCapacity) {
+				if pinnedBackend == nil {
+					// The scheduler's snapshot can miss cross-pool or tenant
+					// occupancy. Try an already-eligible local peer, never a
+					// cloud backend or a bypass of the transactional limit.
+					if alternatives := localReservationFallback(reservePool, selected); len(alternatives.Backends) > 0 {
+						reservePool = alternatives
+						reserveRequest.Backend = nil
+						continue
+					}
+				}
 				if queued, ok := s.queueAllocation(ctx, request, pool.Name, selected, scheduler.ErrNoCapacity, existing); ok {
 					result = "queued"
 					return queued, nil
@@ -3108,6 +3132,26 @@ func localBackends(pool model.PoolConfig) model.PoolConfig {
 	filtered.Backends = make(map[model.BackendName]model.BackendConfig)
 	for name, cfg := range pool.Backends {
 		if name != model.BackendARC && !isCloudFallback(name) && cfg.Enabled && cfg.Healthy && cfg.MaxRunners > 0 {
+			filtered.Backends[name] = cfg
+		}
+	}
+	return filtered
+}
+
+// localReservationFallback stays inside the filtered lane and only retries a
+// Kubernetes backend after a Kubernetes capacity conflict. It never widens
+// the repository, capabilities, budget, or explicit-pin policy.
+func localReservationFallback(pool model.PoolConfig, rejected model.BackendName) model.PoolConfig {
+	isKubernetes := func(name model.BackendName, cfg model.BackendConfig) bool {
+		return !isCloudFallback(name) && (name == model.BackendKubernetes || name == model.BackendARC || cfg.Driver == "kubernetes")
+	}
+	filtered := pool
+	filtered.Backends = make(map[model.BackendName]model.BackendConfig)
+	if !isKubernetes(rejected, pool.Backends[rejected]) {
+		return filtered
+	}
+	for name, cfg := range pool.Backends {
+		if name != rejected && cfg.Enabled && cfg.Healthy && cfg.MaxRunners > 0 && isKubernetes(name, cfg) {
 			filtered.Backends[name] = cfg
 		}
 	}
