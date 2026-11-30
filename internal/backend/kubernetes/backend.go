@@ -533,18 +533,7 @@ type podList struct {
 		Spec struct {
 			NodeName string `json:"nodeName"`
 		} `json:"spec"`
-		Status struct {
-			Phase string `json:"phase"`
-			// Main containers only; native sidecars (dind) report under
-			// initContainerStatuses.
-			ContainerStatuses []struct {
-				Name  string `json:"name"`
-				State struct {
-					Running *struct{} `json:"running"`
-				} `json:"state"`
-			} `json:"containerStatuses"`
-			Conditions []podCondition `json:"conditions"`
-		} `json:"status"`
+		Status runnerPodStatus `json:"status"`
 	} `json:"items"`
 }
 
@@ -770,6 +759,15 @@ func (b *Backend) FinishedRunners(ctx context.Context) ([]backend.FinishedRunner
 			}
 			if v := item.Metadata.Annotations[annotationRunnerID]; v != "" {
 				runner.Metadata[metadataRunnerID] = v
+			}
+			if runner.Failed && b.ownsPod(item.Metadata.Labels, item.Metadata.Name) {
+				container := defaultRunnerContainer
+				if pool, ok := b.pool(runner.Pool); ok {
+					if cfg := pool.Backends[b.name].Kubernetes; cfg != nil && strings.TrimSpace(cfg.RunnerContainer) != "" {
+						container = strings.TrimSpace(cfg.RunnerContainer)
+					}
+				}
+				runner.Diagnostics = failedPodDiagnostics(item.Spec.NodeName, item.Status, container, item.Metadata.Annotations[annotationWorkflowJob])
 			}
 			result = append(result, runner)
 		}

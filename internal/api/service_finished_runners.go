@@ -62,6 +62,7 @@ func (s *Service) ReconcileFinishedRunners(ctx context.Context) int {
 func (s *Service) releaseFinishedRunner(ctx context.Context, backendName model.BackendName, runner backend.FinishedRunner) bool {
 	status, exists := s.store.Get(runner.AllocationID)
 	if exists && status.SelectedBackend == backendName && isActiveAllocationState(status.State) {
+		logFinishedRunnerDiagnostics(ctx, backendName, runner, status)
 		request := completionRequest{State: "completed", Reason: "runner pod exited"}
 		if runner.Failed {
 			request = completionRequest{State: "failed", Error: "runner pod exited with failure"}
