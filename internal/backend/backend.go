@@ -103,8 +103,27 @@ type FinishedRunner struct {
 	Pool         model.PoolName
 	Repository   string
 	// Failed reports a runner that exited unsuccessfully.
-	Failed   bool
-	Metadata map[string]string
+	Failed      bool
+	Metadata    map[string]string
+	Diagnostics *FinishedRunnerDiagnostics
+}
+
+// FinishedRunnerDiagnostics is a bounded snapshot of provider status before
+// cleanup. It intentionally has no arbitrary message, environment or log field.
+type FinishedRunnerDiagnostics struct {
+	Node                   string
+	PodPhase               string
+	PodReason              string
+	Runner                 RunnerContainerDiagnostics
+	Dind                   RunnerContainerDiagnostics
+	RequestedWorkflowJobID int64
+}
+
+type RunnerContainerDiagnostics struct {
+	State       string
+	Reason      string
+	ImageDigest string
+	ExitCode    *int
 }
 
 // FinishedRunnerBackend lists runners that have already exited, so the broker

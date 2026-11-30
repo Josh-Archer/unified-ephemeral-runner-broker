@@ -79,6 +79,43 @@ Live-capacity metrics appear when `broker.liveCapacity.enabled` is true and back
 Budget metrics appear when a backend enables `budget` and allocations are recorded or blocked.
 Cost-class and estimated-cost series appear for every configured backend. Successful cold and warm allocations add the unit cost. Set `estimatedCostPerAllocation` to currency units (for example USD per allocation). Leave it at `0` to accumulate the effective cost class instead.
 
+### GitHub queue observations
+
+These observations differ from broker allocation depth. A matching GitHub job
+remains queued until GitHub confirms assignment or completion, even if this
+broker already allocated a runner. Pool matching uses the existing repository
+scope and webhook label rules; a match does not imply policy admission.
+
+- `uecb_github_queue_observed_jobs{pool}`: jobs last observed queued; not a
+  current GitHub total. A missing pool series means there is no tracked observation.
+- `uecb_github_queue_oldest_observed_created_timestamp_seconds{pool}` and
+  `uecb_github_queue_oldest_observed_last_seen_timestamp_seconds{pool}`: GitHub
+  creation time and the last confirmed queue observation for that same job.
+  Zero means no tracked queued job with a known creation time.
+- `uecb_github_queue_oldest_fresh_created_timestamp_seconds{pool}` and
+  `uecb_github_queue_oldest_fresh_last_seen_timestamp_seconds{pool}`: the same
+  timestamps, restricted to jobs confirmed queued within the last five minutes.
+  An older stale observation cannot mask a recently reconfirmed stuck job.
+- `uecb_github_queue_stale_observed_jobs{pool}`: tracked queued observations
+  past freshness whose current state is unknown.
+- `uecb_github_queue_observations_expired_total`: stale queued entries removed
+  after 24 hours without new evidence. Expiration is not a job recovery.
+- `uecb_github_queue_recent_scan_complete` and
+  `uecb_github_queue_recent_scan_last_complete_timestamp_seconds`: coverage and
+  freshness of the configured recent window, not a claim of all-age coverage.
+- `uecb_github_queue_observation_saturated`: the bounded local tracker has
+  dropped a new observation while full rather than evict pending demand;
+  clears when space becomes available.
+
+Alert on sustained age using the nonzero fresh-oldest creation timestamp.
+Warn separately on stale positive counts, expiry, saturation, or incomplete
+scan coverage. Partial or failed scans and jobs disappearing from queued-run
+results do not remove known demand. A missed terminal delivery can leave an
+observation stale until expiry; missing or zero observations do not by
+themselves confirm a clear GitHub queue. This is process-local telemetry and
+does not survive leadership changes; use the active reconcile replica.
+No extra GitHub API calls are made to maintain the observations.
+
 ## Artifacts
 
 - `observability/grafana-dashboard.json`: importable Grafana dashboard for per-backend latency, failure ratio, estimated cost, queue depth, and capacity utilization. The same document is shipped in the chart at `charts/unified-ephemeral-runner-broker/dashboards/uecb-slo.json`.
@@ -156,3 +193,22 @@ Successful runner completion SLO:
 - Initial alert: `UECBBackendAllocationFailureRateHigh`, failure ratio above 5 percent for 10 minutes, grouped by pool and backend.
 
 Estimated cost is a comparison series, not an SLO. Chart the rate of `uecb_backend_estimated_cost_total` beside the latency and failure panels when ARC-first routing falls back to a cloud backend.
+
+### Kubernetes runner exit evidence
+
+When the existing finished-runner sweep observes a failed Kubernetes pod for
+an active allocation, the broker emits `event=runner_exit_diagnostics` before
+normal cleanup. Search the existing **broker** log rather than the deleted
+runner's log. The record includes the allocation, pool/backend and known
+node, the GitHub runner ID if available, and separate fields for the observed
+execution job ID and originally requested job ID. `claim_seen` describes the
+broker's evidence, not whether GitHub started setup or any job step. Pod and
+runner/container state and allowlisted reason, exit code, and image digest are
+included when present. Both regular and native DinD sidecars are supported.
+
+This uses the existing broker pod-inventory request and log retention. It
+does not fetch container logs, decode or retain environment values or termination
+messages, or retain the pod. A pod deleted before the sweep (including by a
+GitHub completion callback), lost on node failure, or never reaching a
+terminal phase may produce no record. The absence of this event is not proof
+that startup succeeded. GitHub setup/step-level evidence is still separate.

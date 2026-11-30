@@ -76,6 +76,7 @@ type githubWebhookMetrics struct {
 	budget       prometheus.Counter
 	skipped      *prometheus.CounterVec
 	oldestQueued prometheus.Gauge
+	queue        observedQueue
 }
 
 func newGitHubWebhookMetrics() *githubWebhookMetrics {
@@ -126,7 +127,7 @@ func newGitHubWebhookMetrics() *githubWebhookMetrics {
 }
 
 func (m *githubWebhookMetrics) register() {
-	for _, c := range []prometheus.Collector{m.received, m.matched, m.ignored, m.enqueued, m.expired, m.pageCap, m.budget, m.skipped, m.oldestQueued} {
+	for _, c := range []prometheus.Collector{m.received, m.matched, m.ignored, m.enqueued, m.expired, m.pageCap, m.budget, m.skipped, m.oldestQueued, &m.queue} {
 		if err := prometheus.Register(c); err != nil {
 			if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
 				panic(err)
@@ -258,6 +259,7 @@ func (s *Server) SetGitHubWebhook(opts GitHubWebhookOptions) {
 		deliveries: newDeliveryTracker(),
 		workCh:     make(chan githubWebhookWork, 256),
 	}
+	h.metrics.queue.now = func() time.Time { return h.service.now() }
 	go h.runWebhookWorker()
 	s.githubWebhook = h
 }
@@ -306,6 +308,7 @@ type workflowJobPayload struct {
 		RunID      int64     `json:"run_id"`
 		RunnerName string    `json:"runner_name"`
 		RunnerID   int64     `json:"runner_id"`
+		CreatedAt  time.Time `json:"created_at"`
 		StartedAt  time.Time `json:"started_at"`
 		Labels     []string  `json:"labels"`
 		Conclusion string    `json:"conclusion"`
@@ -607,6 +610,7 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 	lister := h.opts.WorkflowJobs
 	now := h.service.now()
 	if reconcileRateLimited(lister, now) {
+		h.metrics.queue.scan(false, now)
 		return 0, ErrReconcileRateLimited
 	}
 	if !h.reconcile.mu.TryLock() {
@@ -614,6 +618,8 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	defer h.reconcile.mu.Unlock()
+	completeRecent := false
+	defer func() { h.metrics.queue.scan(completeRecent, h.service.now()) }()
 	state := &h.reconcile
 	ctx = withRetryFailedWorkflowJob(ctx)
 	budget := newCycleBudget(lister, func() time.Time { return h.service.now() })
@@ -632,6 +638,7 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if len(repos) == 0 {
+		completeRecent = state.reposTTL == reconcileReposTTL
 		state.recent, state.deep = repoScanner{}, repoScanner{}
 		state.deepOpen, state.lastDeep = false, now
 		return 0, nil
@@ -672,6 +679,7 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 	// scope repository, typically example-owner/home) so a lost webhook there
 	// is recovered within one reconcile interval. It then visits each other
 	// repository at most once per cycle.
+	run.partial = state.recent.repo != ""
 	state.recent.remaining = len(rest)
 	recentDuration := h.timeout(h.recentTimeout, reconcileRecentTimeout)
 	recentCtx, cancelRecent := context.WithTimeout(ctx, recentDuration)
@@ -684,6 +692,7 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 		recentErr = run.scan(recentCtx, &state.deferredRecent, recentDuration, &state.recent, rest, now.Add(-reconcileRecentWindow), reconcileRecentWindow, recentLimit)
 	}
 	cancelRecent()
+	completeRecent = recentErr == nil && !run.partial && state.reposTTL == reconcileReposTTL
 	recentSpent := budget.spent()
 	h.logScanStop("recent", recentErr, budget, recentSpent, state)
 
@@ -1048,6 +1057,7 @@ type reconcileRun struct {
 	budget       *cycleBudget
 	allocated    int
 	firstErr     error
+	partial      bool
 	oldestQueued time.Time
 }
 
@@ -1107,10 +1117,12 @@ func (r *reconcileRun) scan(ctx context.Context, deferred *deferredWorkflowJob, 
 			sc.cursor = idx + 1
 			if err != nil {
 				if !errors.Is(err, github.ErrPageCapReached) {
+					r.partial = true
 					r.keepErr(err)
 					sc.remaining--
 					continue
 				}
+				r.partial = true
 				h.metrics.pageCap.WithLabelValues("runs").Inc()
 				log.Printf("github reconcile WARNING: %s hit the queued-run page cap (%d pages); its oldest queued runs in the %s window were skipped this pass", repository, github.MaxQueuedRunPages, window)
 			}
@@ -1150,17 +1162,24 @@ func (r *reconcileRun) processRun(ctx context.Context, deferred *deferredWorkflo
 		r.noteQueued(decision.queuedSince)
 		return false
 	}
+	seenAt := h.service.now()
 	jobs, err := h.opts.WorkflowJobs.ListWorkflowJobs(ctx, repository, runID)
 	if ctx.Err() != nil {
 		return false // the caller retries this run next cycle
 	}
 	if err != nil {
 		if !errors.Is(err, github.ErrPageCapReached) {
+			r.partial = true
 			r.keepErr(err)
 			return false
 		}
+		r.partial = true
 		h.metrics.pageCap.WithLabelValues("jobs").Inc()
 		log.Printf("github reconcile WARNING: %s run %d hit the job page cap (%d pages); its remaining jobs were skipped", repository, runID, github.MaxWorkflowJobPages)
+	}
+	// Record the entire returned page before a single admission can defer.
+	for _, job := range jobs {
+		h.observeWorkflowJob(repository, job, seenAt)
 	}
 	// Prefer jobs whose prior allocation already ended: shared labels like
 	// shared pool labels let other queued jobs steal the runner, and those
@@ -1263,10 +1282,14 @@ func (r *reconcileRun) resumeDeferred(ctx context.Context, slot *deferredWorkflo
 	// itself hangs. The ordinary cursor can still make progress.
 	ctx, cancel := context.WithTimeout(ctx, duration/2)
 	defer cancel()
+	seenAt := r.h.service.now()
 	job, err := getter.GetWorkflowJob(ctx, candidate.repository, candidate.jobID)
 	if err != nil {
 		r.keepErr(fmt.Errorf("recheck deferred job %s#%d: %w", candidate.repository, candidate.jobID, err))
 		return nil
+	}
+	if job.ID == candidate.jobID {
+		r.h.observeWorkflowJob(candidate.repository, job, seenAt)
 	}
 	if job.ID != candidate.jobID || job.Status != "queued" || job.RunID <= 0 {
 		return nil
@@ -1290,6 +1313,17 @@ func (r *reconcileRun) resumeDeferred(ctx context.Context, slot *deferredWorkflo
 		r.allocated++
 	}
 	return nil
+}
+
+func (h *githubWebhookHandler) observeWorkflowJob(repo string, job github.WorkflowJob, seen time.Time) {
+	switch job.Status {
+	case "queued":
+		if pool, ok := h.service.MatchWebhookPoolForRepository(job.Labels, repo); ok {
+			h.metrics.queue.queued(job.ID, pool.Name, job.CreatedAt, seen)
+		}
+	case "in_progress", "completed":
+		h.metrics.queue.assigned(job.ID, seen)
+	}
 }
 
 func jobQueuedAt(job github.WorkflowJob) time.Time {
@@ -1388,10 +1422,14 @@ func (r *reconcileRun) rescueTerminalQueuedJobs(ctx context.Context, callLimit i
 		if err := r.budget.take(ctx, limit); err != nil {
 			return rescued, err
 		}
+		seenAt := r.h.service.now()
 		job, err := getter.GetWorkflowJob(ctx, c.repo, c.jobID)
 		if err != nil {
 			r.keepErr(fmt.Errorf("rescue get job %s#%d: %w", c.repo, c.jobID, err))
 			continue
+		}
+		if job.ID == c.jobID {
+			r.h.observeWorkflowJob(c.repo, job, seenAt)
 		}
 		if job.Status != "queued" {
 			continue
@@ -1446,6 +1484,9 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 			}
 			return ignored("no_matching_pool")
 		}
+		if !payload.WorkflowJob.CreatedAt.IsZero() {
+			h.metrics.queue.queued(jobID, pool.Name, payload.WorkflowJob.CreatedAt, h.service.now())
+		}
 		if reason, err := h.checkWorkflowRun(ctx, repository, jobID, payload.WorkflowJob.RunID); err != nil {
 			return nil, 0, err
 		} else if reason != "" {
@@ -1469,6 +1510,7 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 		h.metrics.matched.WithLabelValues(string(pool.Name), "queued").Inc()
 		return map[string]string{"status": "allocated", "allocation_id": allocation.ID, "pool": string(pool.Name)}, http.StatusAccepted, nil
 	case "in_progress":
+		h.metrics.queue.assigned(jobID, h.service.now())
 		allocation, found, err := h.service.ClaimWorkflowJob(ctx, jobID, payload.WorkflowJob.RunnerName, payload.WorkflowJob.Labels, runner)
 		if err != nil {
 			return nil, 0, err
@@ -1479,6 +1521,7 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 		h.metrics.matched.WithLabelValues(string(allocation.Pool), "in_progress").Inc()
 		return map[string]string{"status": "claimed", "allocation_id": allocation.ID, "pool": string(allocation.Pool)}, http.StatusOK, nil
 	default: // completed
+		h.metrics.queue.assigned(jobID, h.service.now())
 		allocation, found, err := h.service.FinalizeWorkflowJob(ctx, jobID, payload.WorkflowJob.Conclusion, runner)
 		if err != nil {
 			return nil, 0, err
