@@ -595,3 +595,13 @@ func TestAlwaysOnWarmPolicy(t *testing.T) {
 		t.Fatalf("serverless schedule with warmMin 0 should load: %v", err)
 	}
 }
+
+func TestGCPCloudBuildCannotEnableWithoutAdapterAndLedger(t *testing.T) {
+	cfg := Default()
+	for i := range cfg.Pools {
+		cfg.Pools[i].Backends[model.BackendGCPCloudBuild] = model.BackendConfig{Enabled: true, Healthy: true, MaxRunners: 1}
+	}
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "per-billing-account free-tier ledger") {
+		t.Fatalf("Cloud Build activation must fail closed, got %v", err)
+	}
+}

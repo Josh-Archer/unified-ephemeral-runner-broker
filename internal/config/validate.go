@@ -66,6 +66,11 @@ func validateAll(cfg model.BrokerConfig) error {
 	if err := validateBackendBudgets(cfg); err != nil {
 		return err
 	}
+	for _, pool := range cfg.Pools {
+		if pool.Backends[model.BackendGCPCloudBuild].Enabled {
+			return fmt.Errorf("pool %s backend %s: activation requires a verified per-billing-account free-tier ledger and provider adapter", pool.Name, model.BackendGCPCloudBuild)
+		}
+	}
 	if err := validateWarmPools(cfg); err != nil {
 		return err
 	}

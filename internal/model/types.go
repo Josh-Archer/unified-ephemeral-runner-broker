@@ -12,6 +12,7 @@ const (
 	BackendCodeBuild      BackendName = "codebuild"
 	BackendLambda         BackendName = "lambda"
 	BackendCloudRun       BackendName = "cloud-run"
+	BackendGCPCloudBuild  BackendName = "gcp-cloud-build" // Reserved; config cannot enable this backend.
 	BackendAzureFunctions BackendName = "azure-functions"
 	BackendAzureVM        BackendName = "azure-vm"
 	BackendEC2            BackendName = "ec2"
