@@ -35,3 +35,29 @@ Activation requires all of the following independently reviewed:
   encryption and all other ancillary services used by the approved job.
 
 No egress or Cloud Build requests are exercised by these tests.
+
+## Dark lifecycle port
+
+The Go package also contains an unregistered lifecycle client for the exact
+`https://cloudbuild.googleapis.com/v1/projects/{project}/locations/{location}/builds`
+origin and paths, using an injected bearer token source. It creates only a
+pinned image invocation with no caller-controlled command, source, artifacts,
+logs sink, or worker pool. The dedicated service account is bound to the
+configured project. No JIT credential transport or controller ingress is
+included yet.
+
+Before its single create attempt, submit requires an atomic callback that
+stores the account hold and request digest and permanently fences that attempt
+across retries. There is no documented create idempotency key or absolute
+server-side accept-by deadline. The client cutoff and disabled redirect
+following are defense in depth, not a guarantee of server acceptance time.
+Lost create acknowledgements are reconciled by a bounded lookup that can prove
+a unique positive match by immutable attempt tag in the same project and
+location. Missing, truncated, or ambiguous lookup results cannot authorize
+resubmission. Cancel verifies scope first and never settles a hold.
+
+Tests inject a fake HTTP transport and mock atomic claim. They do not prove
+Google response behavior, service-account scope, provider deadline, arbitrary
+egress safety, or persistent atomic accounting; configuration still rejects
+activation. A production adapter must verify those boundaries, forbid transport
+or proxy retry of create, and rule out generic paid fallback on uncertainty.
