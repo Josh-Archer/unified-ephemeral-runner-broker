@@ -56,7 +56,7 @@ func TestReconcileKeepsSanitizedRunnerExitEvidenceAfterPodCleanup(t *testing.T) 
 	 "metadata":{"name":"uecb-runner-allocation-abc",
 	  "labels":{"app.kubernetes.io/managed-by":"unified-ephemeral-runner-broker","uecb.josh-archer.dev/backend":"arc","uecb.josh-archer.dev/pool":"full"},
 	  "annotations":{"uecb.josh-archer.dev/allocation-id":"allocation-abc","uecb.josh-archer.dev/workflow-job-id":"123","uecb.josh-archer.dev/github-runner-id":"456","arbitrary":"DO_NOT_LOG_ANNOTATION"}},
-	 "spec":{"nodeName":"homelabai","containers":[{"env":[{"name":"DO_NOT_LOG_ENV","value":"DO_NOT_LOG_VALUE"}]}]},
+	 "spec":{"nodeName":"worker-a","containers":[{"env":[{"name":"DO_NOT_LOG_ENV","value":"DO_NOT_LOG_VALUE"}]}]},
 	 "status":{"phase":"Failed","reason":"DO_NOT_LOG_POD_REASON","message":"DO_NOT_LOG_POD_MESSAGE",
 	  "containerStatuses":[{"name":"runner","imageID":"registry.invalid/DO_NOT_LOG_REGISTRY@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	   "state":{"terminated":{"reason":"OOMKilled","exitCode":137,"message":"DO_NOT_LOG_TERMINATION"}}},
@@ -89,7 +89,7 @@ func TestReconcileKeepsSanitizedRunnerExitEvidenceAfterPodCleanup(t *testing.T) 
 		t.Fatalf("want one retained diagnostic, got %v", lines)
 	}
 	for _, field := range []string{
-		"allocation_id=allocation-abc", "backend=arc", "claim_seen=true", "node=homelabai",
+		"allocation_id=allocation-abc", "backend=arc", "claim_seen=true", "node=worker-a",
 		"workflow_job_id=789", "requested_workflow_job_id=123", "github_runner_id=456",
 		"pod_phase=Failed", "pod_reason=unknown", "runner_state=terminated", "runner_reason=OOMKilled",
 		"runner_exit_code=137", "runner_image_digest=sha256:" + strings.Repeat("a", 64),
