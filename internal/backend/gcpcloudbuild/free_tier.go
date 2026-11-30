@@ -41,9 +41,9 @@ type AccountProof struct {
 }
 
 type Hold struct {
-	BillingAccount                           string
-	WindowStartsAt, WindowEndsAt             time.Time
-	OpeningAllowanceSeconds, BillableSeconds int
+	BillingAccount                                         string
+	WindowStartsAt, WindowEndsAt, CheckedAt                time.Time
+	OpeningAllowanceSeconds, BillableSeconds, QueueSeconds int
 }
 
 // PlanHold is a pure precondition, not evidence attestation or accounting.
@@ -77,6 +77,6 @@ func PlanHold(shape Shape, proof AccountProof, now time.Time) (Hold, error) {
 	if seconds > proof.OpeningAllowanceSeconds {
 		return Hold{}, ErrUnverified
 	}
-	return Hold{proof.BillingAccount, proof.WindowStartsAt, proof.WindowEndsAt,
-		proof.OpeningAllowanceSeconds, seconds}, nil
+	return Hold{proof.BillingAccount, proof.WindowStartsAt, proof.WindowEndsAt, proof.CheckedAt,
+		proof.OpeningAllowanceSeconds, seconds, int((shape.QueueTTL + time.Second - 1) / time.Second)}, nil
 }

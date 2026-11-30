@@ -61,3 +61,17 @@ Google response behavior, service-account scope, provider deadline, arbitrary
 egress safety, or persistent atomic accounting; configuration still rejects
 activation. A production adapter must verify those boundaries, forbid transport
 or proxy retry of create, and rule out generic paid fallback on uncertainty.
+
+The dark controller handoff translates the exact account-window proof and
+canonical wire digest to the Cloud Build reservation store, then claims the
+attempt once. The returned database-clock absolute cutoff cannot widen the
+client's local cutoff; it is checked again after token resolution just before
+submission. An expired or failed handoff does not trigger a retry or refund.
+
+No registration credential is sent in Build configuration, image arguments,
+environment, substitutions, metadata or logs. A future runtime must prove the
+worker's provider identity and exact build/attempt ownership before allowing
+one short-lived, single-use fetch of that job's JIT registration material. An
+arbitrary worker identity that can replay an attempt tag is not enough. Keep
+activation disabled unless egress and this credential boundary can be proved
+without adding paid storage, logging or secret services.

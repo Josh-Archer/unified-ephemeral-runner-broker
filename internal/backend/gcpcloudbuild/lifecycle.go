@@ -87,6 +87,10 @@ func (c *lifecycle) exact(r buildRef, attempt string) bool {
 }
 
 func sendOnce(ctx context.Context, c *lifecycle, method, path string, body any, out any) error {
+	return sendBefore(ctx, c, method, path, body, out, nil)
+}
+
+func sendBefore(ctx context.Context, c *lifecycle, method, path string, body any, out any, check func() error) error {
 	var read io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -108,6 +112,9 @@ func sendOnce(ctx context.Context, c *lifecycle, method, path string, body any, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if ctx.Err() != nil || (check != nil && check() != nil) {
+		return errUncertain
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return errUncertain
@@ -128,8 +135,8 @@ func seconds(d time.Duration) string { return strconv.FormatInt(int64(d/time.Sec
 
 // claimCreate is a future durable transactional operation: reserve the exact
 // hold against the payer and mark this immutable attempt dispatched BEFORE
-// returning true. Replays must never return true, regardless of prior outcome.
-type claimCreate func(context.Context, string, Hold, [32]byte) (bool, error)
+// returning an absolute cutoff. Replays must never receive a second deadline.
+type claimCreate func(context.Context, string, Hold, [32]byte) (time.Time, error)
 
 // submit creates at most one operation. A missing or malformed acknowledgement
 // remains ambiguous; only lookup, not a second create, is permitted.
@@ -157,8 +164,8 @@ func (c *lifecycle) submit(ctx context.Context, attempt string, shape Shape, pro
 		return buildRef{}, ErrUnverified
 	}
 	requestDigest := sha256.Sum256(append([]byte(providerOrigin+c.base()+"\x00"), bytes...))
-	claimed, err := claim(ctx, attempt, hold, requestDigest)
-	if err != nil || !claimed {
+	storeCutoff, err := claim(ctx, attempt, hold, requestDigest)
+	if err != nil || storeCutoff.IsZero() {
 		return buildRef{}, errUncertain
 	}
 	// An ambiguous dispatch or a late hold is never released here.
@@ -171,6 +178,9 @@ func (c *lifecycle) submit(ctx context.Context, attempt string, shape Shape, pro
 	if horizon.Before(cutoff) {
 		cutoff = horizon
 	}
+	if storeCutoff.Before(cutoff) {
+		cutoff = storeCutoff
+	}
 	if !fresh.Before(cutoff) {
 		return buildRef{}, errUncertain
 	}
@@ -182,7 +192,13 @@ func (c *lifecycle) submit(ctx context.Context, attempt string, shape Shape, pro
 			Build buildRef `json:"build"`
 		} `json:"metadata"`
 	}
-	if err := sendOnce(ctx, c, http.MethodPost, c.base(), body, &op); err != nil {
+	if err := sendBefore(ctx, c, http.MethodPost, c.base(), body, &op, func() error {
+		current := clock()
+		if current.Before(fresh) || !current.Before(cutoff) {
+			return errUncertain
+		}
+		return nil
+	}); err != nil {
 		return buildRef{}, err
 	}
 	if !c.exact(op.Metadata.Build, attempt) {

@@ -73,15 +73,15 @@ func TestLifecycleAmbiguousCreateNeverReplaysAndLookupRecovers(t *testing.T) {
 		reads++
 		return reply(200, `{"builds":[`+responseBuild("WORKING")+`]}`), nil
 	})
-	claim := func(_ context.Context, a string, h Hold, digest [32]byte) (bool, error) {
+	claim := func(_ context.Context, a string, h Hold, digest [32]byte) (time.Time, error) {
 		if persisted {
-			return false, nil
+			return time.Time{}, errUncertain
 		}
 		if a != exampleAttempt || h.BillableSeconds != 150 || digest == [32]byte{} {
 			t.Fatalf("hold %+v", h)
 		}
 		persisted = true
-		return true, nil
+		return now.Add(time.Minute), nil
 	}
 	for i := 0; i < 2; i++ {
 		if _, err := l.submit(ctx, exampleAttempt, s, p, func() time.Time { return now }, claim); !errors.Is(err, errUncertain) {
@@ -99,9 +99,9 @@ func TestLifecycleRefusesExpiredClaimAndUnsafeScope(t *testing.T) {
 	s, p, now := candidate()
 	l := fixture(t, func(*http.Request) (*http.Response, error) { t.Fatal("must not send"); return nil, nil })
 	clock := func() time.Time { return now }
-	claim := func(context.Context, string, Hold, [32]byte) (bool, error) {
+	claim := func(context.Context, string, Hold, [32]byte) (time.Time, error) {
 		now = now.Add(6 * time.Minute)
-		return true, nil
+		return now.Add(time.Minute), nil
 	}
 	if _, err := l.submit(ctx, exampleAttempt, s, p, clock, claim); !errors.Is(err, errUncertain) {
 		t.Fatal(err)
