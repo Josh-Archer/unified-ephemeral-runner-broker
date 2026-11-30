@@ -21,6 +21,7 @@ import (
 	codebuildbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/codebuild"
 	desktopbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/desktop"
 	ec2backend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/ec2"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/externaldispatch"
 	gcebackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/gce"
 	kubernetesbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/kubernetes"
 	lambdabackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/lambda"
@@ -456,6 +457,13 @@ func buildRegistry(cfg model.BrokerConfig, secretReader runtime.SecretReader, ru
 				entries = append(entries, kubernetesbackend.NewNamed(cfg, runnerPods, registrar, name))
 				seen[name] = true
 			}
+		}
+	}
+	// External dispatch backends register runners themselves only when a pool
+	// sets registration: jit.
+	for _, entry := range entries {
+		if dispatcher, ok := entry.(*externaldispatch.Backend); ok {
+			dispatcher.SetRegistrar(registrar)
 		}
 	}
 	registry := backend.NewRegistry(entries...)

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -18,6 +19,27 @@ from azure.storage.blob import BlobServiceClient
 from azure.storage.queue import QueueClient
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
+
+# Unprivileged account created by Dockerfile.azure-functions. The Functions
+# host runs as another user, so job steps cannot read its environment.
+RUNNER_ACCOUNT = "uecb-runner"
+RUNNER_ENV_ALLOWLIST = (
+    "DEBIAN_FRONTEND",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "LANG",
+    "LC_ALL",
+    "NO_PROXY",
+    "NODE_MAJOR",
+    "PATH",
+    "SSL_CERT_DIR",
+    "SSL_CERT_FILE",
+    "TZ",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+)
+JIT_REQUIRED = "jit_config is required; set registration: jit on the broker backend"
 
 BACKEND_NAME = "azure-functions"
 DEFAULT_DISPATCH_QUEUE = "uecb-azure-functions-dispatch"
@@ -338,31 +360,68 @@ def normalize_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def build_runner_environment(payload: dict[str, Any], work_root: str) -> dict[str, str]:
-    github = payload.get("github") or {}
-    github_pat = env("UECB_GITHUB_PAT")
-    if not github_pat:
-        raise RuntimeError("UECB_GITHUB_PAT is required")
-    if not github.get("scope_type"):
-        raise RuntimeError("dispatch payload is missing github.scope_type")
-    if not github.get("target_url"):
-        raise RuntimeError("dispatch payload is missing github.target_url")
+def build_runner_environment(payload: dict[str, Any], runner_home: str) -> dict[str, str]:
+    """The complete environment of the runner, and so of every job step.
 
-    return {
-        "GITHUB_PAT": github_pat,
-        "GITHUB_SCOPE_TYPE": str(github.get("scope_type") or ""),
-        "GITHUB_ORGANIZATION": str(github.get("organization") or ""),
-        "GITHUB_OWNER": str(github.get("owner") or ""),
-        "GITHUB_REPOSITORY": str(github.get("repository") or ""),
-        "GITHUB_TARGET_URL": str(github.get("target_url") or ""),
-        "RUNNER_GROUP": str(github.get("runner_group") or ""),
-        "RUNNER_NAME": str(payload.get("runner_name") or payload.get("runner_label") or payload.get("execution_id") or ""),
-        "RUNNER_LABELS": ",".join(payload.get("runner_labels") or []),
-        "RUNNER_ROOT": os.path.join(work_root, "runner"),
-        "RUNNER_VERSION": env("UECB_RUNNER_VERSION", "2.333.1"),
-        "RUNNER_ALLOW_RUNASROOT": "1",
-        "UECB_PROVIDER": BACKEND_NAME,
-    }
+    The host environment holds the storage connection string and the dispatch
+    token, so only the allowlisted names are copied from it.
+    """
+    jit_config = str(payload.get("jit_config") or "").strip()
+    if not jit_config:
+        raise RuntimeError(JIT_REQUIRED)
+
+    runner_env = {name: os.environ[name] for name in RUNNER_ENV_ALLOWLIST if os.environ.get(name)}
+    runner_env.update(
+        {
+            "HOME": runner_home,
+            "USER": RUNNER_ACCOUNT,
+            "LOGNAME": RUNNER_ACCOUNT,
+            "UECB_JIT_CONFIG": jit_config,
+            "RUNNER_ROOT": os.path.join(runner_home, "runner"),
+            "RUNNER_VERSION": env("UECB_RUNNER_VERSION", "2.333.1"),
+            "UECB_PROVIDER": BACKEND_NAME,
+        }
+    )
+    return runner_env
+
+
+def runner_account() -> tuple[int, int]:
+    """uid and gid the runner starts as. Fails instead of sharing the host's user."""
+    if os.geteuid() != 0:
+        raise RuntimeError("the Functions host must run as root to start the runner as a separate user")
+    try:
+        account = pwd.getpwnam(RUNNER_ACCOUNT)
+    except KeyError as exc:
+        raise RuntimeError(f"runner account {RUNNER_ACCOUNT} is missing from the image") from exc
+    if account.pw_uid == 0:
+        raise RuntimeError(f"runner account {RUNNER_ACCOUNT} must not be root")
+    return account.pw_uid, account.pw_gid
+
+
+def prepare_work_dirs(work_root: str, uid: int, gid: int) -> str:
+    """Create the runner's home inside a directory only the host can write.
+
+    The runner log stays in work_root so a job cannot replace it with a link
+    that the host would later read.
+    """
+    os.chmod(work_root, 0o711)
+    runner_home = os.path.join(work_root, "home")
+    os.mkdir(runner_home, 0o700)
+    os.chown(runner_home, uid, gid)
+    return runner_home
+
+
+def redacted_log(path: str, payload: dict[str, Any]) -> str:
+    text = tail_log(path)
+    jit_config = str(payload.get("jit_config") or "").strip()
+    return text.replace(jit_config, "***") if jit_config else text
+
+
+def kill_process_group(process: subprocess.Popen[Any]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def runner_timeout_seconds(payload: dict[str, Any]) -> int:
@@ -460,6 +519,9 @@ def dispatch(req: func.HttpRequest) -> func.HttpResponse:
     if action != "dispatch":
         return json_response({"ok": False, "error": "unsupported action"}, status_code=400)
 
+    if not str(payload.get("jit_config") or "").strip():
+        return json_response({"ok": False, "error": JIT_REQUIRED}, status_code=400)
+
     normalized = normalize_dispatch(payload)
     execution_id = normalized["execution_id"]
     queue_client().send_message(json.dumps(normalized))
@@ -541,19 +603,24 @@ def run_runner(msg: func.QueueMessage) -> None:
         started_at=utc_now(),
     )
 
+    process = None
     try:
-        runner_env = os.environ.copy()
-        runner_env.update(build_runner_environment(payload, work_root))
+        uid, gid = runner_account()
+        runner_home = prepare_work_dirs(work_root, uid, gid)
+        runner_env = build_runner_environment(payload, runner_home)
         timeout_seconds = runner_timeout_seconds(payload)
         with open(log_path, "w", encoding="utf-8") as log_file:
             process = subprocess.Popen(
                 ["/opt/uecb/runner-entrypoint.sh"],
-                cwd=work_root,
+                cwd=runner_home,
                 env=runner_env,
                 stderr=subprocess.STDOUT,
                 stdout=log_file,
                 text=True,
                 start_new_session=True,
+                user=uid,
+                group=gid,
+                extra_groups=[],
             )
             deadline = time.monotonic() + timeout_seconds
             next_status_update = time.monotonic() + STATUS_UPDATE_INTERVAL_SECONDS
@@ -564,7 +631,7 @@ def run_runner(msg: func.QueueMessage) -> None:
                     break
                 if now >= next_status_update:
                     log_file.flush()
-                    write_status(execution_id, state="running", runner_log=tail_log(log_path))
+                    write_status(execution_id, state="running", runner_log=redacted_log(log_path, payload))
                     next_status_update = now + STATUS_UPDATE_INTERVAL_SECONDS
                 time.sleep(1)
 
@@ -591,7 +658,7 @@ def run_runner(msg: func.QueueMessage) -> None:
             exit_code=exit_code,
             completed_at=utc_now(),
             last_error=last_error,
-            runner_log=tail_log(log_path),
+            runner_log=redacted_log(log_path, payload),
         )
     except Exception as exc:
         logging.exception("azure functions runner execution failed")
@@ -601,8 +668,10 @@ def run_runner(msg: func.QueueMessage) -> None:
             state="failed",
             completed_at=utc_now(),
             last_error=str(exc),
-            runner_log=tail_log(log_path),
+            runner_log=redacted_log(log_path, payload),
             traceback=traceback.format_exc(limit=20),
         )
     finally:
+        if process is not None:
+            kill_process_group(process)
         shutil.rmtree(work_root, ignore_errors=True)

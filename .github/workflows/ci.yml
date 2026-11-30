@@ -67,6 +67,11 @@ jobs:
       - name: Lambda handler unit tests
         run: python -m unittest discover -s docker/lambda -p 'test_*.py' -v
 
+      - name: Runner launcher unit tests
+        run: |
+          python -m unittest discover -s docker/launcher -p 'test_*.py' -v
+          python -m unittest discover -s docker/azure-functions -p 'test_*.py' -v
+
       - name: Manifest render sanity
         run: |
           helm template uecb charts/unified-ephemeral-runner-broker >/tmp/uecb-helm.yaml

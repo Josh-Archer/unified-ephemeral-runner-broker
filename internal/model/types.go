@@ -460,12 +460,26 @@ type KubernetesBackendConfig struct {
 	DeadlineGrace time.Duration `yaml:"deadlineGrace,omitempty" json:"deadlineGrace,omitempty"`
 }
 
+// Runner registration modes for external dispatch backends.
+const (
+	// RunnerRegistrationLauncher is the default: the launcher behind the
+	// dispatch URL registers the runner and needs its own GitHub credential.
+	RunnerRegistrationLauncher = "launcher"
+	// RunnerRegistrationJIT makes the broker register the runner and send the
+	// single-use just-in-time configuration as jit_config on the dispatch
+	// request, so the launcher and the runner need no GitHub credential.
+	RunnerRegistrationJIT = "jit"
+)
+
 type BackendConfig struct {
 	// Driver allows an independently counted target using a built-in adapter.
-	Driver     string `yaml:"driver,omitempty" json:"driver,omitempty"`
-	Enabled    bool   `yaml:"enabled" json:"enabled"`
-	Healthy    bool   `yaml:"healthy" json:"healthy"`
-	MaxRunners int    `yaml:"maxRunners" json:"maxRunners"`
+	Driver string `yaml:"driver,omitempty" json:"driver,omitempty"`
+	// Registration selects who registers the runner of an external dispatch
+	// backend: RunnerRegistrationLauncher (default) or RunnerRegistrationJIT.
+	Registration string `yaml:"registration,omitempty" json:"registration,omitempty"`
+	Enabled      bool   `yaml:"enabled" json:"enabled"`
+	Healthy      bool   `yaml:"healthy" json:"healthy"`
+	MaxRunners   int    `yaml:"maxRunners" json:"maxRunners"`
 	// CrossPoolMaxRunners limits concurrent active allocations for this backend across all pools.
 	CrossPoolMaxRunners int `yaml:"crossPoolMaxRunners,omitempty" json:"crossPoolMaxRunners,omitempty"`
 	// CapacityGroup names backends that share one scheduling cap, typically

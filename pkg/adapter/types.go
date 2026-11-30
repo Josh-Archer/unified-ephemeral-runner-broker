@@ -59,6 +59,9 @@ type LaunchRequest struct {
 	Reservation Reservation
 	Warm        bool
 	Metadata    map[string]string
+	// JITConfig is set when the broker registered the runner. It is a secret:
+	// pass it only to the runner process and never put it in metadata or logs.
+	JITConfig string
 }
 
 type LaunchResult struct {

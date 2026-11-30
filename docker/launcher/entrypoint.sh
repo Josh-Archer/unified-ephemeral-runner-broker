@@ -1,114 +1,38 @@
 #!/usr/bin/env bash
+# Runs one ephemeral GitHub Actions runner from a just-in-time (JIT) runner
+# configuration that the broker minted (backends[].registration: jit).
+#
+# Every job step inherits the runner's environment and runs as the same user,
+# so this launcher accepts no GitHub credential. The JIT configuration
+# registers exactly one runner for one job.
 set -euo pipefail
 
-require_env() {
-  local name="$1"
-  if [[ -z "${!name:-}" ]]; then
-    echo "missing required environment variable: ${name}" >&2
+forbidden_vars=(
+  GITHUB_TOKEN
+  GITHUB_PAT
+  GH_TOKEN
+  GH_ENTERPRISE_TOKEN
+  UECB_GITHUB_PAT
+  GITHUB_APP_PRIVATE_KEY
+  RUNNER_GITHUB_APP_SECRET_ARN
+  RUNNER_PAT_SECRET_ARN
+)
+for name in "${forbidden_vars[@]}"; do
+  if [[ -n "${!name:-}" ]]; then
+    echo "refusing to start: ${name} would be exposed to every job step; remove it and set registration: jit on the broker backend" >&2
     exit 1
   fi
-}
+done
 
-github_api_request() {
-  local method="$1"
-  local endpoint="$2"
-  local payload="${3:-}"
-  local github_token="${GITHUB_TOKEN:-${GITHUB_PAT:-}}"
-  local curl_args=(
-    -fsSL
-    -X "${method}"
-    -H "Accept: application/vnd.github+json"
-    -H "Authorization: Bearer ${github_token}"
-    -H "X-GitHub-Api-Version: 2022-11-28"
-  )
-  if [[ -n "${payload}" ]]; then
-    curl_args+=(
-      -H "Content-Type: application/json"
-      --data "${payload}"
-    )
-  fi
-  curl "${curl_args[@]}" "https://api.github.com/${endpoint}"
-}
-
-registration_endpoint() {
-  case "${GITHUB_SCOPE_TYPE}" in
-    organization)
-      printf 'orgs/%s/actions/runners/registration-token' "${GITHUB_ORGANIZATION}"
-      ;;
-    repository)
-      printf 'repos/%s/%s/actions/runners/registration-token' "${GITHUB_OWNER}" "${GITHUB_REPOSITORY}"
-      ;;
-    *)
-      echo "unsupported GITHUB_SCOPE_TYPE: ${GITHUB_SCOPE_TYPE}" >&2
-      exit 1
-      ;;
-  esac
-}
-
-remove_endpoint() {
-  case "${GITHUB_SCOPE_TYPE}" in
-    organization)
-      printf 'orgs/%s/actions/runners/remove-token' "${GITHUB_ORGANIZATION}"
-      ;;
-    repository)
-      printf 'repos/%s/%s/actions/runners/remove-token' "${GITHUB_OWNER}" "${GITHUB_REPOSITORY}"
-      ;;
-    *)
-      echo "unsupported GITHUB_SCOPE_TYPE: ${GITHUB_SCOPE_TYPE}" >&2
-      exit 1
-      ;;
-  esac
-}
-
-registration_token() {
-  github_api_request POST "$(registration_endpoint)" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'
-}
-
-remove_token() {
-  github_api_request POST "$(remove_endpoint)" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'
-}
-
-cleanup() {
-  if [[ ! -d "${RUNNER_ROOT}" ]] || [[ ! -f "${RUNNER_ROOT}/.runner" ]]; then
-    return 0
-  fi
-
-  set +e
-  local token=""
-  token="$(remove_token 2>/dev/null || true)"
-  if [[ -n "${token}" ]]; then
-    (
-      cd "${RUNNER_ROOT}"
-      ./config.sh remove --unattended --token "${token}" >/dev/null 2>&1 || true
-    )
-  fi
-}
-
-trap cleanup EXIT
-
-if [[ -z "${GITHUB_TOKEN:-${GITHUB_PAT:-}}" ]]; then
-  echo "missing required environment variable: GITHUB_TOKEN" >&2
+jit_config="${UECB_JIT_CONFIG:-${ACTIONS_RUNNER_INPUT_JITCONFIG:-}}"
+unset UECB_JIT_CONFIG ACTIONS_RUNNER_INPUT_JITCONFIG
+if [[ -z "${jit_config}" ]]; then
+  echo "missing required environment variable: UECB_JIT_CONFIG (the dispatch request's jit_config; set registration: jit on the broker backend)" >&2
   exit 1
-fi
-require_env GITHUB_SCOPE_TYPE
-require_env GITHUB_TARGET_URL
-require_env RUNNER_NAME
-require_env RUNNER_LABELS
-
-if [[ "${GITHUB_SCOPE_TYPE}" == "organization" ]]; then
-  require_env GITHUB_ORGANIZATION
-fi
-
-if [[ "${GITHUB_SCOPE_TYPE}" == "repository" ]]; then
-  require_env GITHUB_OWNER
-  require_env GITHUB_REPOSITORY
 fi
 
 RUNNER_VERSION="${RUNNER_VERSION:-2.333.1}"
 RUNNER_ROOT="${RUNNER_ROOT:-/runner}"
-RUNNER_WORKDIR="${RUNNER_WORKDIR:-_work}"
 RUNNER_ARCHIVE="actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz"
 RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_ARCHIVE}"
 
@@ -121,22 +45,8 @@ if [[ ! -x "${RUNNER_ROOT}/bin/Runner.Listener" ]]; then
   rm -f "${RUNNER_ARCHIVE}"
 fi
 
-token="$(registration_token)"
-
-config_args=(
-  --unattended
-  --ephemeral
-  --replace
-  --url "${GITHUB_TARGET_URL}"
-  --token "${token}"
-  --name "${RUNNER_NAME}"
-  --labels "${RUNNER_LABELS}"
-  --work "${RUNNER_WORKDIR}"
-)
-
-if [[ -n "${RUNNER_GROUP:-}" ]] && [[ "${GITHUB_SCOPE_TYPE}" == "organization" ]]; then
-  config_args+=(--runnergroup "${RUNNER_GROUP}")
-fi
-
-./config.sh "${config_args[@]}"
-./run.sh
+# The listener reads this variable, masks it and removes it from the
+# environment it gives to job steps.
+export ACTIONS_RUNNER_INPUT_JITCONFIG="${jit_config}"
+unset jit_config
+exec ./run.sh

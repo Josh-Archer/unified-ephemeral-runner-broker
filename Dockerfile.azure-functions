@@ -25,6 +25,7 @@ RUN set -eux; \
   curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -; \
   apt-get install -y --no-install-recommends nodejs; \
   node --version; \
+  useradd --create-home --shell /bin/bash --uid 10001 uecb-runner; \
   rm -rf /var/lib/apt/lists/*
 
 WORKDIR /home/site/wwwroot

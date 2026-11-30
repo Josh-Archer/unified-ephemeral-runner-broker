@@ -215,3 +215,44 @@ func (negativeCapacityAdapter) Launch(ctx context.Context, request adapter.Launc
 func (negativeCapacityAdapter) Cleanup(ctx context.Context, request adapter.CleanupRequest) error {
 	return nil
 }
+
+type jitRecorder struct {
+	adapter.Adapter
+	got string
+}
+
+func (r *jitRecorder) Launch(ctx context.Context, request adapter.LaunchRequest) (adapter.LaunchResult, error) {
+	r.got = request.JITConfig
+	for _, value := range request.Metadata {
+		if strings.Contains(value, request.JITConfig) {
+			return adapter.LaunchResult{}, errors.New("jit config in metadata")
+		}
+	}
+	return r.Adapter.Launch(ctx, request)
+}
+
+func TestDispatchPassesJITConfigToLaunchOnly(t *testing.T) {
+	recorder := &jitRecorder{Adapter: adaptertest.NewMemory(1)}
+	server := httptest.NewServer(dispatch.NewHandler(recorder, dispatch.HandlerOptions{}))
+	t.Cleanup(server.Close)
+
+	body := `{"action":"dispatch","allocation_id":"jit-1","pool":"lite","backend":"conformance","runner_label":"uecb-jit-1","jit_config":"encoded-runner-config"}`
+	resp, err := http.Post(server.URL+dispatch.PathDispatch, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("post dispatch: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	response, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", resp.StatusCode, response)
+	}
+	if recorder.got != "encoded-runner-config" {
+		t.Fatalf("Launch JITConfig = %q", recorder.got)
+	}
+	if strings.Contains(string(response), "encoded-runner-config") {
+		t.Fatalf("response echoes the jit config: %s", response)
+	}
+}

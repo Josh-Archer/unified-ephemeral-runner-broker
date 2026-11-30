@@ -127,7 +127,9 @@ Return any `2xx` when the controller can accept work. The broker reads the statu
 }
 ```
 
-Start one ephemeral runner registered at `github.target_url` with `runner_labels`. Prefer the broker's `runner_label` unless you must mint your own; return the label the job will target:
+With `registration: jit` on the backend the request also carries `jit_config`; see [Runner registration](#runner-registration).
+
+Start one ephemeral runner registered at `github.target_url` with `runner_labels`. Prefer the broker's `runner_label` unless you must mint your own (with `registration: jit` the broker's label is fixed and a returned label is ignored); return the label the job will target:
 
 ```json
 {
@@ -212,7 +214,45 @@ pools:
 
 `maxRunners` remains the broker's local concurrency ceiling. Live capacity, when enabled, clamps that ceiling to the provider snapshot. `Reserve` rejection for capacity still falls back to another eligible backend for an unpinned request. See [adapter-sdk.md](adapter-sdk.md#publishing-capacity).
 
-Register the GitHub runner from the dispatch body. The broker does not register runners for external-dispatch backends. The workflow then targets the returned `runner_label`. One job, then exit, then honor cleanup.
+The workflow targets the returned `runner_label`. One job, then exit, then honor cleanup.
+
+## Runner registration
+
+Every job step inherits the runner's environment and usually runs as the runner's user. Anything the runner process or its cloud identity can read, a workflow can read. Set `registration: jit` so that no GitHub credential has to be there:
+
+```yaml
+pools:
+  - name: lite
+    backends:
+      codebuild:
+        enabled: true
+        healthy: true
+        maxRunners: 4
+        registration: jit
+        secretRef: uecb-my-backend
+```
+
+| `registration` | Who registers the runner | What the launcher needs |
+| --- | --- | --- |
+| `jit` (recommended) | The broker, with `github.auth.secretRef` | Nothing from GitHub. It starts `./run.sh` with `jit_config` |
+| `launcher` (default) | The launcher, from the `github` block | Its own GitHub credential, which must stay out of the job's reach |
+
+In `jit` mode:
+
+- Start the runner with `ACTIONS_RUNNER_INPUT_JITCONFIG` set to `jit_config` (or `./run.sh --jitconfig`; the environment variable keeps it out of the process arguments). Do not run `config.sh`. The published runtime images take the value as `UECB_JIT_CONFIG`.
+- Treat `jit_config` as a secret. Do not log it, return it in a response or error, or store it longer than the launch needs.
+- `dispatch_url` must use `https`. Plain `http` is accepted only for loopback and in-cluster (`.svc`, `.svc.cluster.local`) hosts, and redirects are not followed.
+- The broker deletes the registration when the dispatch fails and when the allocation is cleaned up, with or without `cleanup_url`.
+- Give the runner an identity with no access to GitHub credentials or to the secrets of your controller.
+
+The published `launcher`, `cloud-run`, `lambda` and `azure-functions` runtime images work only with `registration: jit`. They refuse to start when a GitHub token or a runner secret reference is in their environment.
+
+### Moving an existing backend to `jit`
+
+1. Upgrade the broker and make sure `github.auth.secretRef` can manage self-hosted runners on the target scope.
+2. Change your controller to pass `jit_config` to the runner while the broker still uses `launcher`.
+3. Set `registration: jit`. A launcher that ignores `jit_config` and registers with `--replace` keeps working, because it replaces the broker's registration of the same name.
+4. Deploy the new runtime image or startup script, then remove the GitHub credential and the identity permissions that read it.
 
 ## Checklist
 

@@ -126,6 +126,7 @@ func (h *Handler) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		Reservation: reservation,
 		Warm:        strings.EqualFold(strings.TrimSpace(body.LaunchMode), "warm"),
 		Metadata:    cloneMetadata(request.Metadata),
+		JITConfig:   body.JITConfig,
 	})
 	if err != nil {
 		if cleanupErr := h.releaseReservation(r.Context(), reservation, "launch failed"); cleanupErr != nil {
