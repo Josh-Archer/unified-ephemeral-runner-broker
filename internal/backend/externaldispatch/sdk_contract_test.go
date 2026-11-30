@@ -35,6 +35,7 @@ func TestDispatchRequestJSONMatchesAdapterSDKV1(t *testing.T) {
 			TargetURL:    "https://github.com/example-org/example-repo",
 			RunnerGroup:  "default",
 		},
+		JITConfig: "encoded-config",
 	}
 	assertJSONRoundTrip(t, original)
 }

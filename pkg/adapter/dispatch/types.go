@@ -26,6 +26,11 @@ type Request struct {
 	JobTimeout        string   `json:"job_timeout"`
 	JobTimeoutSeconds int64    `json:"job_timeout_seconds"`
 	GitHub            GitHub   `json:"github"`
+	// JITConfig is the single-use just-in-time runner configuration the broker
+	// sends when the backend uses registration: jit. The runner is already
+	// registered; start it with this value and no GitHub credential. It is a
+	// secret: do not log it, persist it or return it in a response.
+	JITConfig string `json:"jit_config,omitempty"`
 }
 
 // GitHub is the registration target included on a dispatch request.

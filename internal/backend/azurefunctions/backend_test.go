@@ -128,14 +128,14 @@ func TestAzureFunctionsRunnerWrapperCapturesFailureContext(t *testing.T) {
 	wrapper := string(content)
 
 	for _, expected := range []string{
-		`"RUNNER_ALLOW_RUNASROOT": "1"`,
+		"user=uid",
 		`"UECB_PROVIDER": BACKEND_NAME`,
-		"runner_log=tail_log(log_path)",
+		"runner_log=redacted_log(log_path, payload)",
 		"stderr=subprocess.STDOUT",
 		"stdout=log_file",
 		"runner_timeout_seconds(payload)",
 		"MAX_RUNNER_TIMEOUT_SECONDS = 8 * 60",
-		"write_status(execution_id, state=\"running\", runner_log=tail_log(log_path))",
+		"write_status(execution_id, state=\"running\", runner_log=redacted_log(log_path, payload))",
 		"terminate_process(process)",
 	} {
 		if !strings.Contains(wrapper, expected) {

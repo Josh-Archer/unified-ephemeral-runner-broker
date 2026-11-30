@@ -74,6 +74,9 @@ func validateAll(cfg model.BrokerConfig) error {
 	if err := validateWarmPools(cfg); err != nil {
 		return err
 	}
+	if err := validateRunnerRegistration(cfg); err != nil {
+		return err
+	}
 	if err := validatePerRepositoryScope(cfg); err != nil {
 		return err
 	}
@@ -287,6 +290,58 @@ func validatePerRepositoryScope(cfg model.BrokerConfig) error {
 				return fmt.Errorf("pools[%s].backends[%s]: warm runners with github.scope.type=%q need github.scope.repository, the repository they register on before a job names one", pool.Name, name, model.GitHubScopeOwner)
 			}
 		}
+	}
+	return nil
+}
+
+// validateRunnerRegistration checks backends[].registration. Only external
+// dispatch backends have a choice, and jit needs the broker's GitHub
+// credential because the broker registers the runner.
+func validateRunnerRegistration(cfg model.BrokerConfig) error {
+	external := map[model.BackendName]bool{
+		model.BackendCodeBuild: true, model.BackendLambda: true, model.BackendCloudRun: true,
+		model.BackendAzureFunctions: true, model.BackendAzureVM: true,
+		model.BackendEC2: true, model.BackendGCE: true,
+	}
+	for _, pool := range cfg.Pools {
+		for name, backendCfg := range pool.Backends {
+			prefix := fmt.Sprintf("pools[%s].backends[%s]", pool.Name, name)
+			switch backendCfg.Registration {
+			case "":
+				continue
+			case model.RunnerRegistrationLauncher, model.RunnerRegistrationJIT:
+			default:
+				return fmt.Errorf("%s.registration: unsupported value %q (use %q or %q)", prefix, backendCfg.Registration, model.RunnerRegistrationLauncher, model.RunnerRegistrationJIT)
+			}
+			if !external[name] || backendCfg.Driver != "" {
+				return fmt.Errorf("%s.registration applies only to external dispatch backends", prefix)
+			}
+			if backendCfg.Registration != model.RunnerRegistrationJIT || !backendCfg.Enabled {
+				continue
+			}
+			if backendCfg.AzureVM != nil || strings.TrimSpace(backendCfg.SecretRef) == "" {
+				return fmt.Errorf("%s.registration=%q needs a dispatch secretRef; managed and static-label runners are already registered", prefix, model.RunnerRegistrationJIT)
+			}
+			if strings.TrimSpace(cfg.GitHub.Auth.SecretRef) == "" {
+				return fmt.Errorf("%s.registration=%q: github.auth.secretRef is required; the broker registers these runners", prefix, model.RunnerRegistrationJIT)
+			}
+		}
+	}
+	// One azure-vm adapter serves every pool. A managed pool keeps it on the
+	// lease adapter, which never sends a dispatch request.
+	managed, jitPool := false, model.PoolName("")
+	for _, pool := range cfg.Pools {
+		target, ok := pool.Backends[model.BackendAzureVM]
+		if !ok {
+			continue
+		}
+		managed = managed || target.AzureVM != nil
+		if target.Enabled && target.Registration == model.RunnerRegistrationJIT {
+			jitPool = pool.Name
+		}
+	}
+	if managed && jitPool != "" {
+		return fmt.Errorf("pools[%s].backends[%s].registration=%q cannot be combined with a managed azureVM pool", jitPool, model.BackendAzureVM, model.RunnerRegistrationJIT)
 	}
 	return nil
 }

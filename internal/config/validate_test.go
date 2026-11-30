@@ -605,3 +605,53 @@ func TestGCPCloudBuildCannotEnableWithoutAdapterAndLedger(t *testing.T) {
 		t.Fatalf("Cloud Build activation must fail closed, got %v", err)
 	}
 }
+
+func TestValidateRunnerRegistration(t *testing.T) {
+	build := func(name model.BackendName, target model.BackendConfig) model.BrokerConfig {
+		cfg := model.BrokerConfig{Pools: []model.PoolConfig{{Name: model.PoolLite, Backends: map[model.BackendName]model.BackendConfig{name: target}}}}
+		cfg.GitHub.Auth.SecretRef = "github-auth"
+		return cfg
+	}
+	jit := model.BackendConfig{Enabled: true, Registration: model.RunnerRegistrationJIT, SecretRef: "launcher"}
+
+	for _, name := range []model.BackendName{model.BackendCodeBuild, model.BackendLambda, model.BackendCloudRun, model.BackendAzureFunctions, model.BackendAzureVM, model.BackendEC2, model.BackendGCE} {
+		if err := validateRunnerRegistration(build(name, jit)); err != nil {
+			t.Fatalf("%s with jit: %v", name, err)
+		}
+	}
+	for _, name := range []model.BackendName{model.BackendARC, model.BackendKubernetes, model.BackendDesktop, "custom"} {
+		if err := validateRunnerRegistration(build(name, jit)); err == nil {
+			t.Fatalf("%s must reject registration", name)
+		}
+	}
+
+	unknown := jit
+	unknown.Registration = "JIT"
+	noSecret := jit
+	noSecret.SecretRef = ""
+	managed := jit
+	managed.AzureVM = &model.AzureVMBackendConfig{}
+	for name, cfg := range map[string]model.BrokerConfig{
+		"unknown value": build(model.BackendLambda, unknown),
+		"no secretRef":  build(model.BackendLambda, noSecret),
+		"managed vm":    build(model.BackendAzureVM, managed),
+	} {
+		if err := validateRunnerRegistration(cfg); err == nil {
+			t.Fatalf("%s must be rejected", name)
+		}
+	}
+
+	noAuth := build(model.BackendLambda, jit)
+	noAuth.GitHub.Auth.SecretRef = ""
+	if err := validateRunnerRegistration(noAuth); err == nil {
+		t.Fatal("jit without github.auth.secretRef must be rejected")
+	}
+
+	mixed := build(model.BackendAzureVM, jit)
+	mixed.Pools = append(mixed.Pools, model.PoolConfig{Name: model.PoolFull, Backends: map[model.BackendName]model.BackendConfig{
+		model.BackendAzureVM: {Enabled: true, AzureVM: &model.AzureVMBackendConfig{}},
+	}})
+	if err := validateRunnerRegistration(mixed); err == nil {
+		t.Fatal("jit beside a managed azure-vm pool must be rejected")
+	}
+}

@@ -562,6 +562,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/security-boundary.md]
 3. Point the `allocate-runner` action at the broker URL. The broker accepts `job_timeout` in the same duration-string format used by the action, for example `15m`.
 4. Add a cleanup job that always calls `finalize-allocation` with the allocation ID and the runner job result so capacity is released immediately (see [Workflow finalization pattern](#workflow-finalization-pattern)).
 5. Start with the `full` pool or ARC-only `lite` pool. Only enable an external backend after you have supplied a real launcher integration for that platform and the matching `secretRef`.
+6. Set `registration: jit` on external backends so the broker registers their runners and no GitHub credential reaches a job. The published runtime images require it. See [Runner registration](docs/third-party-backend.md#runner-registration).
 
 ## Broker OIDC Authentication
 
@@ -625,7 +626,8 @@ The published Azure Functions launcher image lives in `docker/azure-functions` a
 
 - The HTTP dispatch endpoint returns quickly and enqueues the allocation.
 - The broker waits up to 90 seconds for the Azure Functions dispatch controller so a cold-started Function App can return its admission response.
-- A queue-triggered function execution runs the ephemeral GitHub runner inside the same Function App container.
+- A queue-triggered function execution runs the ephemeral GitHub runner inside the same Function App container, as the unprivileged `uecb-runner` user and with an allowlisted environment, so job steps cannot read the storage connection string or dispatch token. The host must run as root to switch users, and refuses to start a runner otherwise.
+- Requires `registration: jit`; no GitHub credential is configured on the Function App.
 - A timer-triggered status reaper deletes terminal blobs past TTL and non-terminal blobs past runner timeout + grace so the status container stays bounded without relying only on capacity probes. Capacity GETs still reap opportunistically using the same metadata rules.
 - Use a hosting plan that supports long-running non-HTTP executions, such as Premium or Dedicated with `alwaysOn` enabled. The HTTP request still needs to finish quickly even when the runner job itself can run longer.
 

@@ -10,10 +10,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/runtime"
 )
@@ -34,10 +36,11 @@ type HTTPClient interface {
 }
 
 type Backend struct {
-	name    model.BackendName
-	cfg     model.BrokerConfig
-	secrets runtime.SecretReader
-	client  HTTPClient
+	name      model.BackendName
+	cfg       model.BrokerConfig
+	secrets   runtime.SecretReader
+	client    HTTPClient
+	registrar Registrar
 }
 
 type dispatchRequest struct {
@@ -53,6 +56,7 @@ type dispatchRequest struct {
 	JobTimeout        string         `json:"job_timeout"`
 	JobTimeoutSeconds int64          `json:"job_timeout_seconds"`
 	GitHub            dispatchGitHub `json:"github"`
+	JITConfig         string         `json:"jit_config,omitempty"`
 }
 
 type dispatchGitHub struct {
@@ -145,6 +149,16 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		return backend.ProvisionedRunner{}, err
 	}
 
+	jitMode := backendCfg.Registration == model.RunnerRegistrationJIT
+	if jitMode {
+		if b.registrar == nil {
+			return backend.ProvisionedRunner{}, fmt.Errorf("backend %s needs a GitHub client to register runners", b.name)
+		}
+		if err := checkJITTransport(dispatchURL); err != nil {
+			return backend.ProvisionedRunner{}, fmt.Errorf("backend %s: %w", b.name, err)
+		}
+	}
+
 	runnerLabel := backend.DefaultRunnerLabel(b.name, allocation.ID)
 	payload := dispatchRequest{
 		Action:            "dispatch",
@@ -168,6 +182,29 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		},
 	}
 
+	var jit github.JITConfig
+	provisioned := false
+	if jitMode {
+		payload.RunnerLabels = foldLabels(payload.RunnerLabels)
+		jit, err = b.registrar.GenerateJITConfig(ctx, scope, payload.GitHub.RunnerGroup, runnerLabel, payload.RunnerLabels)
+		if err != nil {
+			return backend.ProvisionedRunner{}, err
+		}
+		payload.JITConfig = jit.Encoded
+		// The registration is useless without a launched runner, so remove it
+		// on any failure. A runner that already took a job cannot be removed.
+		defer func() {
+			if provisioned {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationCleanupTimeout)
+			defer cancel()
+			if err := b.registrar.DeleteRunner(cleanupCtx, scope, jit.RunnerID); err != nil {
+				log.Printf("externaldispatch backend %s: delete runner %d after failed dispatch: %v", b.name, jit.RunnerID, err)
+			}
+		}()
+	}
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return backend.ProvisionedRunner{}, err
@@ -183,7 +220,11 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		req.Header.Set("Authorization", "Bearer "+dispatchToken)
 	}
 
-	resp, err := b.client.Do(req)
+	client := b.client
+	if jitMode {
+		client = withoutRedirects(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return backend.ProvisionedRunner{}, classifyDispatchError(b.name, err)
 	}
@@ -191,6 +232,10 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		message, readErr := readErrorMessage(resp.Body)
+		if jitMode {
+			// A launcher may echo the request back in its error.
+			message = redactEncoded(message)
+		}
 		reason := classifyStatus(resp.StatusCode)
 		baseErr := fmt.Errorf("dispatch backend %s: unexpected status %d", b.name, resp.StatusCode)
 		if readErr != nil {
@@ -227,7 +272,8 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil && err != io.EOF {
 			return backend.ProvisionedRunner{}, fmt.Errorf("decode backend %s response: %w", b.name, err)
 		}
-		if strings.TrimSpace(payload.RunnerLabel) != "" {
+		// The registration fixes a jit runner's label.
+		if !jitMode && strings.TrimSpace(payload.RunnerLabel) != "" {
 			runnerLabel = strings.TrimSpace(payload.RunnerLabel)
 		}
 		for key, value := range payload.Metadata {
@@ -253,6 +299,19 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 	}
 	metadata["dispatch_url"] = dispatchURL
 	metadata["scope_type"] = strings.TrimSpace(b.cfg.GitHub.Scope.Type)
+	// Only the broker may say which registration it owns.
+	delete(metadata, metadataJITRunnerID)
+	delete(metadata, metadataRegistration)
+	if jitMode {
+		for key, value := range metadata {
+			if sharesFragment(key, jit.Encoded) || sharesFragment(value, jit.Encoded) {
+				delete(metadata, key)
+			}
+		}
+		metadata[metadataJITRunnerID] = strconv.FormatInt(jit.RunnerID, 10)
+		metadata[metadataRegistration] = model.RunnerRegistrationJIT
+	}
+	provisioned = true
 
 	return backend.ProvisionedRunner{
 		RunnerLabel: runnerLabel,
@@ -378,7 +437,8 @@ func (b *Backend) Probe(ctx context.Context, pool model.PoolConfig, cfg model.Ba
 	return err
 }
 
-// Cleanup tears down provider-side runners for a terminal allocation.
+// Cleanup tears down provider-side runners for a terminal allocation and
+// removes the runner registration the broker created in jit mode.
 //
 // Contract:
 //   - Optional secret key cleanup_url. When set, the broker POSTs a cleanup JSON
@@ -387,6 +447,31 @@ func (b *Backend) Probe(ctx context.Context, pool model.PoolConfig, cfg model.Ba
 //     still succeeds (launchers that do not implement teardown remain compatible).
 //   - Idempotent responses: HTTP 2xx and 404 are treated as success.
 func (b *Backend) Cleanup(ctx context.Context, status model.AllocationStatus) error {
+	// Provider teardown goes first so the runner is idle or gone by the time
+	// its registration is removed.
+	providerErr := b.cleanupProvider(ctx, status)
+	return errors.Join(providerErr, b.deleteRegistration(ctx, status))
+}
+
+// deleteRegistration removes a broker-created runner registration. A runner
+// that ran its job is already gone; one still running a job is left to GitHub.
+func (b *Backend) deleteRegistration(ctx context.Context, status model.AllocationStatus) error {
+	runnerID, err := strconv.ParseInt(status.Metadata[metadataJITRunnerID], 10, 64)
+	if err != nil || runnerID <= 0 || b.registrar == nil {
+		return nil
+	}
+	scope, err := b.cfg.GitHub.Scope.ForRepository(status.TargetRepository())
+	if err == nil {
+		err = b.registrar.DeleteRunner(ctx, scope, runnerID)
+	}
+	var apiErr *github.StatusError
+	if err != nil && !(errors.As(err, &apiErr) && apiErr.Code == http.StatusUnprocessableEntity) {
+		return fmt.Errorf("delete runner %d: %w", runnerID, err)
+	}
+	return nil
+}
+
+func (b *Backend) cleanupProvider(ctx context.Context, status model.AllocationStatus) error {
 	pool, err := resolvePool(b.cfg, status.Pool)
 	if err != nil {
 		// Soft-skip: release capacity even if pool config has been removed.
