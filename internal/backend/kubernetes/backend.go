@@ -296,7 +296,8 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 	if group.Cap > 0 && group.Cap < maxRunners {
 		maxRunners = group.Cap
 	}
-	if !exact && group.Key != "" {
+	countGroup := !exact && group.Key != "" && group.Cap > 0 && len(group.Members) > 1
+	if countGroup {
 		for _, pool := range b.cfg.Pools {
 			for _, member := range group.Members {
 				cfg, ok := pool.Backends[member]
@@ -344,7 +345,7 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 		}
 	}
 	selector := url.QueryEscape(fmt.Sprintf("%s=%s,%s=%s", labelManagedBy, labelManagedByVal, labelBackend, b.name))
-	countGroup := !exact && group.Key != "" && len(group.Members) > 1
+	siblingUsage := 0
 	memberSet := map[string]struct{}{string(b.name): {}}
 	if countGroup {
 		selector = url.QueryEscape(fmt.Sprintf("%s=%s", labelManagedBy, labelManagedByVal))
@@ -386,10 +387,20 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 				status.ActiveRunners++
 			case "Succeeded", "Failed":
 				// Terminal pods no longer occupy runner capacity.
+				continue
 			default:
 				status.PendingRunners++
 			}
+			if countGroup && item.Metadata.Labels[labelBackend] != string(b.name) {
+				siblingUsage++
+			}
 		}
+	}
+	if countGroup {
+		// The observed occupied slots include siblings. Translate the per-backend
+		// cap into that same coordinate space before imposing the group cap:
+		// free = min(ownCap - ownUsed, groupCap - groupUsed).
+		status.MaxRunners = min(group.Cap, maxRunners+siblingUsage)
 	}
 	return status, nil
 }

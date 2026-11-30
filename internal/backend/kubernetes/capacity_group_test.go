@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -104,4 +105,62 @@ affinity:
 		}
 	}
 	return cfg
+}
+
+func TestCapacityKeepsBackendAndPhysicalGroupCapsIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		own, sibling, free int
+	}{
+		{"other sizes do not exhaust Large limit", 2, 3, 3},
+		{"group is first limiting factor", 2, 4, 2},
+		{"backend is first limiting factor", 5, 0, 0},
+		{"physical group is full", 2, 6, 0},
+		{"one remaining own slot", 4, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := groupedPinnedNodeConfig(t)
+			for i := range cfg.Pools {
+				if cfg.Pools[i].Name != model.PoolFull {
+					continue
+				}
+				for _, name := range []model.BackendName{"arc", "arc-small-nodes"} {
+					b := cfg.Pools[i].Backends[name]
+					b.MaxRunners = 5
+					b.CrossPoolMaxRunners = 5
+					b.CapacityGroup = "physical-worker-a"
+					b.CapacityGroupMax = 8
+					cfg.Pools[i].Backends[name] = b
+				}
+			}
+			items := []map[string]any{}
+			add := func(name string, count int) {
+				for i := 0; i < count; i++ {
+					items = append(items, map[string]any{
+						"metadata": map[string]any{"labels": map[string]string{labelBackend: name}},
+						"status":   map[string]string{"phase": "Running"},
+					})
+				}
+			}
+			add("arc", tc.own)
+			add("arc-small-nodes", tc.sibling)
+			payload, err := json.Marshal(map[string]any{"items": items})
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &fakeAPI{responses: map[string]response{
+				"GET /api/v1/namespaces/arc-runners/pods": {http.StatusOK, string(payload)},
+				"GET /api/v1/namespaces/arc-systems/pods": {http.StatusOK, `{"items":[]}`},
+			}}
+			b := NewNamed(cfg, api, &fakeRegistrar{}, "arc")
+			status, err := b.Capacity(context.Background())
+			if err != nil || backend.FreeSlots(status) != tc.free {
+				t.Fatalf("Capacity = %+v, %v; want %d free slots", status, err, tc.free)
+			}
+			n, err := b.RestartOccupancy(context.Background())
+			if err != nil || n != tc.own {
+				t.Fatalf("RestartOccupancy = %d, %v; want exact-owned %d", n, err, tc.own)
+			}
+		})
+	}
 }
