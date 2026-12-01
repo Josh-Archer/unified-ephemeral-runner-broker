@@ -75,3 +75,10 @@ one short-lived, single-use fetch of that job's JIT registration material. An
 arbitrary worker identity that can replay an attempt tag is not enough. Keep
 activation disabled unless egress and this credential boundary can be proved
 without adding paid storage, logging or secret services.
+
+The offline fixed-image adapter now pairs the lifecycle with the reviewed
+account window and durable one-shot claim. After a lost create acknowledgement,
+a separate read-only observer requires a unique attempt match and verifies it
+with an exact build GET. Observation never settles or releases the full hold.
+Neither this positive provider receipt nor a terminal status authorizes a
+runner to receive a GitHub credential. This adapter is still unregistered.
