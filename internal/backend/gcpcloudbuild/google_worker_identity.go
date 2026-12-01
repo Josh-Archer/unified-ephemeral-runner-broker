@@ -18,7 +18,7 @@ import (
 const googleWorkerIssuer = "https://accounts.google.com"
 const googleWorkerJWKS = "https://www.googleapis.com/oauth2/v3/certs"
 
-var numericSubject = regexp.MustCompile(`^[0-9]{1,40}$`)
+var numericSubject = regexp.MustCompile(`^[1-9][0-9]{0,39}$`)
 
 // A Google service-account ID token authenticates the account, not a build.
 // This independent control-plane resolver must attest that the account is

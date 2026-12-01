@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	exampleAttempt = "11111111-1111-1111-1111-111111111111"
-	exampleBuild   = "22222222-2222-2222-2222-222222222222"
-	exampleProject = "pilot-project"
+	exampleAttempt       = "11111111-1111-1111-1111-111111111111"
+	exampleBuild         = "22222222-2222-2222-2222-222222222222"
+	exampleProject       = "pilot-project"
+	exampleWorkerSubject = "123456789012345678901"
+	exampleWorkerEmail   = "pilot-runner@pilot-project.iam.gserviceaccount.com"
 )
 
 type fakeToken struct{}
@@ -29,7 +31,7 @@ func reply(code int, s string) *http.Response {
 }
 func fixture(t *testing.T, f fakeRoundtrip) *lifecycle {
 	t.Helper()
-	l, err := newLifecycle(exampleProject, "us-central1", "example.test/runner@sha256:"+strings.Repeat("a", 64), "pilot-runner@pilot-project.iam.gserviceaccount.com", fakeToken{}, f)
+	l, err := newLifecycle(exampleProject, "us-central1", "example.test/runner@sha256:"+strings.Repeat("a", 64), exampleWorkerEmail, exampleWorkerSubject, fakeToken{}, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +111,7 @@ func TestLifecycleRefusesExpiredClaimAndUnsafeScope(t *testing.T) {
 	if _, err := l.status(ctx, "../outside", exampleAttempt); err != ErrUnverified {
 		t.Fatal(err)
 	}
-	if _, err := newLifecycle(exampleProject, "us-central1", "example.test/runner:latest", "pilot-runner@pilot-project.iam.gserviceaccount.com", fakeToken{}, nil); err != ErrUnverified {
+	if _, err := newLifecycle(exampleProject, "us-central1", "example.test/runner:latest", exampleWorkerEmail, exampleWorkerSubject, fakeToken{}, nil); err != ErrUnverified {
 		t.Fatal(err)
 	}
 }

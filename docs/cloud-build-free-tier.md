@@ -111,3 +111,43 @@ unknown fields cannot authorize the claim. This check fails closed if
 Google normalizes or omits a request field; check real response compatibility
 before opening any registration path. A matching request still does not
 prove exclusive service-account assignment or zero cost.
+
+### One-shot pilot launch prerequisites
+
+The create request addresses the service account by its immutable IAM numeric
+ID. Google supports that form in
+[Build.serviceAccount](https://docs.cloud.google.com/build/docs/api/reference/rest/v1/projects.locations.builds),
+and recreating the same email address does not recreate its
+[original IAM identity](https://docs.cloud.google.com/iam/docs/service-account-overview#recreate_deleted_service_accounts).
+The signed token must match that numeric subject and its verified email.
+Build GET must still match the immutable resource and original request digest;
+if the live response canonicalizes the ID to an email, keep the claim closed
+rather than substituting the email as proof.
+
+For one pilot, an operator-reviewed isolated project and a fresh, keyless
+service account would be assigned once to one durable attempt. Before trusting
+a lease, an independent controller must verify the immutable account resource
+and effective IAM across project and inherited policies (including custom
+roles, groups, delegation, service agents and token/key grants). Only the
+reviewed launcher may assign that identity to the one fixed build; the
+authorized Cloud Build service agent and the documented in-build token path
+must be the only issuers/users. The launcher must durably consume the identity
+before Create and never assign it again, including on ambiguous timeouts.
+An independent readback must bind the exact provider build ID and original
+request, and the credential gate must still consume one short-lived claim.
+This describes evidence requirements, not proof that the current project
+enforces those restrictions. The provider lease resolver and JIT endpoint
+remain undeployed.
+
+Billing is a separate fails-closed gate. Verify account-wide compute and
+egress entitlement, concurrent project usage, the payer's billing window and
+all ancillary charges before enabling a single fixed build. A project-level
+zero metric, low estimated budget, or a direct request near a new month is not
+proof. Cloud Build is not on Google's
+[spend-cap list](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps).
+An already-existing, verified unupgraded Google Cloud Free Trial could
+provide a no-paid-fallback boundary for a separately approved one-shot pilot,
+subject to its eligibility and remaining credit; the linked account's status
+would need to be verified in Billing Overview. Do not create or upgrade a
+billing account for this pilot. Without an enforceable no-overage boundary
+for compute and egress, keep Cloud Build disabled.

@@ -26,8 +26,8 @@ func (f testWorkerClaims) ClaimCloudBuildWorker(ctx context.Context, c store.Clo
 
 func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 	shape, account, now := candidate()
-	principal := "123456789012345678901"
-	sa := "pilot-runner@pilot-project.iam.gserviceaccount.com"
+	principal := exampleWorkerSubject
+	sa := exampleWorkerEmail
 	build := "projects/pilot-project/locations/us-central1/builds/" + exampleBuild
 	binding := workerBinding{
 		Hold: store.CloudBuildHold{Attempt: exampleAttempt, Account: account.BillingAccount,
@@ -36,7 +36,7 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 	}
 	evidence := workerEvidence{Audience: workerAudience(build, exampleAttempt), WorkerSubject: principal, WorkerIdentity: sa,
 		BuildName: build, Attempt: exampleAttempt, Issued: now.Add(-time.Second), Expires: now.Add(time.Minute)}
-	wantProviderSA := "projects/pilot-project/serviceAccounts/" + sa
+	wantProviderSA := "projects/pilot-project/serviceAccounts/" + principal
 	var submitted map[string]any
 	submitter := fixture(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost {
@@ -45,6 +45,9 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 		wire, err := io.ReadAll(r.Body)
 		if err != nil || json.Unmarshal(wire, &submitted) != nil {
 			t.Fatalf("cannot read submitted fixture body: %v", err)
+		}
+		if submitted["serviceAccount"] != wantProviderSA {
+			t.Fatalf("build must submit exact immutable principal: got %q", submitted["serviceAccount"])
 		}
 		return reply(200, `{"metadata":{"build":`+responseBuild("QUEUED")+`}}`), nil
 	})
@@ -67,6 +70,7 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 		"wrong audience":              {alter: func(e *workerEvidence) { e.Audience = "other" }},
 		"expired assertion":           {alter: func(e *workerEvidence) { e.Expires = now }},
 		"wrong attempt":               {alter: func(e *workerEvidence) { e.Attempt = exampleBuild }},
+		"email used as provider ID":   {providerSA: "projects/pilot-project/serviceAccounts/" + sa, providerStatus: "WORKING"},
 		"wrong live principal":        {providerSA: wantProviderSA + "-other", providerStatus: "WORKING"},
 		"terminal build":              {providerSA: wantProviderSA, providerStatus: "SUCCESS"},
 		"changed script":              {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["steps"].([]any)[0].(map[string]any)["script"] = "echo no" }},
