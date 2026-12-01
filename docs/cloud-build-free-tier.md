@@ -75,3 +75,39 @@ one short-lived, single-use fetch of that job's JIT registration material. An
 arbitrary worker identity that can replay an attempt tag is not enough. Keep
 activation disabled unless egress and this credential boundary can be proved
 without adding paid storage, logging or secret services.
+
+The offline fixed-image adapter now pairs the lifecycle with the reviewed
+account window and durable one-shot claim. After a lost create acknowledgement,
+a separate read-only observer requires a unique attempt match and verifies it
+with an exact build GET. Observation never settles or releases the full hold.
+Neither this positive provider receipt nor a terminal status authorizes a
+runner to receive a GitHub credential. This adapter is still unregistered.
+
+The worker claim prototype additionally requires independently attested,
+short-lived evidence for the exact executing build and its immutable,
+attempt-specific service-account subject, plus a direct provider readback
+showing that build is working under the expected account. An account token,
+email, metadata-supplied build ID or attempt tag alone cannot satisfy the
+gate. The optional PostgreSQL claim is unique by attempt, provider build and
+principal, and does not open a registration endpoint or call GitHub. Until a
+production verifier and exclusively controlled build principal are proven,
+there is no way for a live caller to reach this path.
+
+The Google identity stage verifies an RS256 service-account ID token against
+the fixed Google signing-key endpoint (no redirect), then requires an
+independent exclusive identity lease and a separate provider build readback.
+The audience is isolated by exact provider build and attempt. A fresh,
+correctly signed Google service-account token still cannot prove which build
+is using a shared account. There is no live source for an exclusive lease:
+the deployment must establish unique build principals and prevent all other
+token minting or assignment before this registration path can be exposed.
+
+The worker gate also checks the exact read-back build program against the
+request digest already stored with the hold. It removes only documented
+provider output fields, verifies the one pinned step, and compares the
+canonical remaining request, including image, account, timeout, queue TTL
+and billed options. Extra source, runtime overrides, private pools or
+unknown fields cannot authorize the claim. This check fails closed if
+Google normalizes or omits a request field; check real response compatibility
+before opening any registration path. A matching request still does not
+prove exclusive service-account assignment or zero cost.
