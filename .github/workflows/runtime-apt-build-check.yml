@@ -1,0 +1,39 @@
+name: Runtime apt build check
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile.cloud-run'
+      - 'Dockerfile.launcher'
+      - 'docker/launcher/entrypoint.sh'
+      - '.github/workflows/runtime-apt-build-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - image: cloud-run
+            platforms: linux/amd64
+          - image: launcher
+            platforms: linux/amd64,linux/arm64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: matrix.image == 'launcher'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build runtime locally without publishing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.${{ matrix.image }}
+          platforms: ${{ matrix.platforms }}
+          push: false
+          no-cache: true
