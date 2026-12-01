@@ -82,3 +82,13 @@ a separate read-only observer requires a unique attempt match and verifies it
 with an exact build GET. Observation never settles or releases the full hold.
 Neither this positive provider receipt nor a terminal status authorizes a
 runner to receive a GitHub credential. This adapter is still unregistered.
+
+The worker claim prototype additionally requires independently attested,
+short-lived evidence for the exact executing build and its immutable,
+attempt-specific service-account subject, plus a direct provider readback
+showing that build is working under the expected account. An account token,
+email, metadata-supplied build ID or attempt tag alone cannot satisfy the
+gate. The optional PostgreSQL claim is unique by attempt, provider build and
+principal, and does not open a registration endpoint or call GitHub. Until a
+production verifier and exclusively controlled build principal are proven,
+there is no way for a live caller to reach this path.

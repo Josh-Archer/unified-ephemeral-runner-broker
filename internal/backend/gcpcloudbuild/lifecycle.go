@@ -55,11 +55,12 @@ func newLifecycle(project, location, image, serviceAccount string, tokens tokenS
 }
 
 type buildRef struct {
-	Name    string   `json:"name"`
-	ID      string   `json:"id"`
-	Project string   `json:"projectId"`
-	Status  string   `json:"status"`
-	Tags    []string `json:"tags"`
+	Name           string   `json:"name"`
+	ID             string   `json:"id"`
+	Project        string   `json:"projectId"`
+	ServiceAccount string   `json:"serviceAccount"`
+	Status         string   `json:"status"`
+	Tags           []string `json:"tags"`
 }
 
 func (r buildRef) terminal() bool {

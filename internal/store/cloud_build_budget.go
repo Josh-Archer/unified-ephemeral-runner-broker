@@ -35,6 +35,11 @@ CREATE TABLE uecb_cloud_build_holds (
  FOREIGN KEY(account, window_id) REFERENCES uecb_cloud_build_windows(account,window_id)
 );
 CREATE INDEX uecb_cloud_build_holds_account_window ON uecb_cloud_build_holds(account,window_id);
+CREATE TABLE uecb_cloud_build_worker_claims (
+ attempt_id TEXT PRIMARY KEY REFERENCES uecb_cloud_build_holds(attempt_id),
+ build_name TEXT NOT NULL UNIQUE,
+ worker_subject TEXT NOT NULL UNIQUE
+);
 `
 
 var (

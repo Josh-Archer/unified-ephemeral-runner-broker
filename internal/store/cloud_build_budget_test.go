@@ -228,3 +228,44 @@ proof_expiry=clock_timestamp()-interval '119 minutes'`); err != nil {
 		t.Fatalf("unresolved submission was discarded at rollover: %v", err)
 	}
 }
+
+func TestPostgresCloudBuildWorkerClaimIsSingleUse(t *testing.T) {
+	_, s, now := openCloudBuildFixture(t)
+	ctx := context.Background()
+	w := testCloudBuildWindow(now)
+	if err := s.OpenWindow(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	a, b := testCloudBuildHold("worker-first", w), testCloudBuildHold("worker-second", w)
+	for _, h := range []CloudBuildHold{a, b} {
+		if err := s.Reserve(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := CloudBuildWorkerClaim{Hold: a,
+		BuildName:     "projects/pilot-project/locations/us-central1/builds/22222222-2222-2222-2222-222222222222",
+		WorkerSubject: "123456789012345678901", Expires: now.Add(20 * time.Second)}
+	if err := s.ClaimCloudBuildWorker(ctx, receipt); !errors.Is(err, ErrCloudBuildClaimed) {
+		t.Fatalf("unsubmitted: %v", err)
+	}
+	for _, h := range []CloudBuildHold{a, b} {
+		if _, err := s.Claim(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	altered := receipt
+	altered.Hold.RequestSHA = sha256.Sum256([]byte("wrong"))
+	if err := s.ClaimCloudBuildWorker(ctx, altered); !errors.Is(err, ErrCloudBuildClaimed) {
+		t.Fatalf("wrong digest: %v", err)
+	}
+	if err := s.ClaimCloudBuildWorker(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClaimCloudBuildWorker(ctx, receipt); !errors.Is(err, ErrCloudBuildClaimed) {
+		t.Fatalf("replay: %v", err)
+	}
+	receipt.Hold = b
+	if err := s.ClaimCloudBuildWorker(ctx, receipt); !errors.Is(err, ErrCloudBuildClaimed) {
+		t.Fatalf("cross-attempt reuse: %v", err)
+	}
+}
