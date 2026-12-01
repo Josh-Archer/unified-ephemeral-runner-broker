@@ -5,6 +5,8 @@ on:
     paths:
       - 'Dockerfile.cloud-run'
       - 'Dockerfile.launcher'
+      - 'Dockerfile.lambda'
+      - 'docker/lambda/handler.py'
       - 'docker/launcher/entrypoint.sh'
       - '.github/workflows/runtime-apt-build-check.yml'
 
@@ -20,6 +22,8 @@ jobs:
       matrix:
         include:
           - image: cloud-run
+            platforms: linux/amd64
+          - image: lambda
             platforms: linux/amd64
           - image: launcher
             platforms: linux/amd64,linux/arm64
