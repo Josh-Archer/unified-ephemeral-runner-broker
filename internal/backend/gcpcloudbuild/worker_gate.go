@@ -2,12 +2,19 @@ package gcpcloudbuild
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/store"
 )
 
 const pilotAudience = "uecb-cloud-build-runner-pilot"
+
+func workerAudience(buildName, attempt string) string {
+	sum := sha256.Sum256([]byte(buildName + "\x00" + attempt))
+	return pilotAudience + "/" + hex.EncodeToString(sum[:])
+}
 
 // workerBinding comes from trusted launch state, not from the build's request.
 type workerBinding struct {
@@ -51,9 +58,10 @@ func (g workerGate) claim(ctx context.Context, binding workerBinding, assertion 
 		return ErrUnverified
 	}
 	wantName := g.client.base()[len("/v1/"):] + "/" + binding.BuildID
-	got, err := g.verifier.VerifyExecutingBuild(ctx, assertion, pilotAudience)
+	audience := workerAudience(wantName, binding.Hold.Attempt)
+	got, err := g.verifier.VerifyExecutingBuild(ctx, assertion, audience)
 	now := g.now()
-	if err != nil || got.Audience != pilotAudience || got.Attempt != binding.Hold.Attempt ||
+	if err != nil || got.Audience != audience || got.Attempt != binding.Hold.Attempt ||
 		got.WorkerSubject != binding.WorkerSubject || got.WorkerIdentity != binding.WorkerIdentity ||
 		got.BuildName != wantName || got.Issued.IsZero() || now.Before(got.Issued) ||
 		now.Sub(got.Issued) > time.Minute || !now.Before(got.Expires) {

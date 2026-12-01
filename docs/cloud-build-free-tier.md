@@ -92,3 +92,12 @@ gate. The optional PostgreSQL claim is unique by attempt, provider build and
 principal, and does not open a registration endpoint or call GitHub. Until a
 production verifier and exclusively controlled build principal are proven,
 there is no way for a live caller to reach this path.
+
+The Google identity stage verifies an RS256 service-account ID token against
+the fixed Google signing-key endpoint (no redirect), then requires an
+independent exclusive identity lease and a separate provider build readback.
+The audience is isolated by exact provider build and attempt. A fresh,
+correctly signed Google service-account token still cannot prove which build
+is using a shared account. There is no live source for an exclusive lease:
+the deployment must establish unique build principals and prevent all other
+token minting or assignment before this registration path can be exposed.

@@ -33,7 +33,7 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 			WindowID: "fixture", RequestSHA: sha256.Sum256([]byte("fixture")), BillableSeconds: 150, QueueSeconds: 60},
 		BuildID: exampleBuild, WorkerSubject: principal, WorkerIdentity: sa,
 	}
-	evidence := workerEvidence{Audience: pilotAudience, WorkerSubject: principal, WorkerIdentity: sa,
+	evidence := workerEvidence{Audience: workerAudience(build, exampleAttempt), WorkerSubject: principal, WorkerIdentity: sa,
 		BuildName: build, Attempt: exampleAttempt, Issued: now.Add(-time.Second), Expires: now.Add(time.Minute)}
 	wantProviderSA := "projects/pilot-project/serviceAccounts/" + sa
 	for name, tc := range map[string]struct {
@@ -64,7 +64,7 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 			})
 			gate := workerGate{client: provider, now: func() time.Time { return now },
 				verifier: testWorkerVerifier(func(_ context.Context, asserted, aud string) (workerEvidence, error) {
-					if asserted != "synthetic assertion" || aud != pilotAudience {
+					if asserted != "synthetic assertion" || aud != workerAudience(build, exampleAttempt) {
 						t.Fatal("wrong verifier scope")
 					}
 					copy := evidence
