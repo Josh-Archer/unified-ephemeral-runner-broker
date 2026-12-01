@@ -4,8 +4,9 @@ info:
   description: |
     Public HTTP surface for allocating one-shot GitHub Actions runners.
 
-    When `broker.allowUnauthenticated` is false (default for production), every
-    allocation route requires a GitHub Actions OIDC bearer token.
+    Allocation routes require a GitHub Actions OIDC bearer token. Enabling
+    `broker.allowUnauthenticated` permits anonymous creation via
+    `POST /v1/allocations`. All allocation-by-ID routes require a token.
 
     Clients may send `X-Correlation-ID`; the broker always echoes it on the
     response (generating a value when the request omits one).
@@ -283,7 +284,7 @@ components:
       bearerFormat: JWT
       description: |
         GitHub Actions OIDC ID token (`Authorization: Bearer <token>`).
-        Required unless the broker is configured with `allowUnauthenticated: true`.
+        Optional for allocation creation when `broker.allowUnauthenticated` is true.
         Typical claims: `iss=https://token.actions.githubusercontent.com`,
         `aud` matching `broker.api.oidcAudience` (default `uecb-broker`).
 

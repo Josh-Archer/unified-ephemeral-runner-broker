@@ -139,8 +139,8 @@ sequenceDiagram
 Machine-readable reference: [docs/openapi.yaml](docs/openapi.yaml)
 (`POST`/`GET` `/v1/allocations`, complete, cancel; OIDC auth and correlation headers).
 
-All allocation endpoints require a GitHub OIDC bearer token unless
-`allowUnauthenticated` is enabled.
+Allocation endpoints require a GitHub OIDC bearer token. Enabling
+`allowUnauthenticated` permits anonymous creation via `POST /v1/allocations`.
 
 | Operation | Method and path | Success response |
 | --- | --- | --- |
@@ -566,9 +566,8 @@ See [docs/architecture.md](docs/architecture.md) and [docs/security-boundary.md]
 
 ## Broker OIDC Authentication
 
-When `broker.allowUnauthenticated` is false, allocation and completion requests
-must use `Authorization: Bearer <token>` with a GitHub Actions OIDC token. The
-broker discovers GitHub's JWKS from
+Allocation requests authenticate with `Authorization: Bearer <token>` using a
+GitHub Actions OIDC token. The broker discovers GitHub's JWKS from
 `https://token.actions.githubusercontent.com/.well-known/openid-configuration`,
 caches signing keys, and accepts only RS256 tokens signed by that issuer.
 
@@ -611,10 +610,10 @@ broker:
 ### Allocation ownership (IDOR protection)
 
 On allocate, the broker stores the OIDC principal (`subject`, `repository`,
-`owner`) on the allocation. Get / cancel / complete require the same `sub` (or
-the same `repository` when both sides present it). Cross-tenant access returns
-HTTP 403. When `allowUnauthenticated` is true and the request has no bearer
-token, ownership checks are skipped so local/test modes keep working.
+`owner`) on the allocation. Access to an OIDC-owned allocation requires the
+same `sub` or a matching `repository` claim. Cross-tenant access returns HTTP 403.
+Status, cancel, complete, register, and claim requests without a token receive
+HTTP 401 even when `allowUnauthenticated` is true.
 
 Set `broker.allowUnauthenticated: true` only behind a separate trusted network
 or gateway boundary. For multi-tenant or internet-exposed brokers, keep

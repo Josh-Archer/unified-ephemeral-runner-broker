@@ -508,10 +508,12 @@ func TestHTTPIdleTTLFreesCapacityAndExportsMetrics(t *testing.T) {
 	impl := &testCleanupBackend{testBackend: testBackend{name: model.BackendARC}, cleanupCount: &cleanups}
 	service, clock, _ := newIdleService(t, 10*time.Minute, 1, impl)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 	handler := server.Handler()
 
 	allocation := allocatePinned(t, service, model.PoolFull, model.BackendARC, time.Hour)
 	regReq := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/register", nil)
+	regReq.Header.Set("Authorization", "Bearer "+token)
 	regRec := httptest.NewRecorder()
 	handler.ServeHTTP(regRec, regReq)
 	if regRec.Code != http.StatusOK {
@@ -558,6 +560,7 @@ func TestHTTPIdleTTLFreesCapacityAndExportsMetrics(t *testing.T) {
 
 	again := httptest.NewRequest(http.MethodPost, "/v1/allocations", strings.NewReader(`{"pool":"full","job_timeout":"1h"}`))
 	again.Header.Set("Content-Type", "application/json")
+	again.Header.Set("Authorization", "Bearer "+token)
 	againRec := httptest.NewRecorder()
 	handler.ServeHTTP(againRec, again)
 	if againRec.Code != http.StatusCreated {
