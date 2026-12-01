@@ -116,6 +116,22 @@ themselves confirm a clear GitHub queue. This is process-local telemetry and
 does not survive leadership changes; use the active reconcile replica.
 No extra GitHub API calls are made to maintain the observations.
 
+## Runner expiry evidence
+
+Registration-deadline and job-deadline sweep events include `runner_evidence`
+alongside the existing `reason`. A job deadline can pass before the registration
+deadline, so `stale_label_without_finalize` alone does not show that a runner
+picked up work.
+
+- `no_registration_or_claim`: the broker saw neither signal for a dynamic runner.
+- `registered_unclaimed`: the broker saw registration but not a job claim.
+- `static_label_unclaimed`: the label was reserved but no job claim was observed.
+  Static labels are recorded as registered when allocated and do not prove startup.
+- `claimed`: the broker saw a job claim but the allocation still reached its deadline.
+
+This field describes recorded broker evidence at sweep time, not a cloud provider
+diagnosis, a GitHub job result, or proof that a missing signal never occurred.
+
 ## Artifacts
 
 - `observability/grafana-dashboard.json`: importable Grafana dashboard for per-backend latency, failure ratio, estimated cost, queue depth, and capacity utilization. The same document is shipped in the chart at `charts/unified-ephemeral-runner-broker/dashboards/uecb-slo.json`.
