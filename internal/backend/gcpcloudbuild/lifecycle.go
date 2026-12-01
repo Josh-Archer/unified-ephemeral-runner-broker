@@ -3,7 +3,6 @@ package gcpcloudbuild
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,11 +54,12 @@ func newLifecycle(project, location, image, serviceAccount string, tokens tokenS
 }
 
 type buildRef struct {
-	Name    string   `json:"name"`
-	ID      string   `json:"id"`
-	Project string   `json:"projectId"`
-	Status  string   `json:"status"`
-	Tags    []string `json:"tags"`
+	Name           string   `json:"name"`
+	ID             string   `json:"id"`
+	Project        string   `json:"projectId"`
+	ServiceAccount string   `json:"serviceAccount"`
+	Status         string   `json:"status"`
+	Tags           []string `json:"tags"`
 }
 
 func (r buildRef) terminal() bool {
@@ -163,7 +163,7 @@ func (c *lifecycle) submit(ctx context.Context, attempt string, shape Shape, pro
 	if err != nil {
 		return buildRef{}, ErrUnverified
 	}
-	requestDigest := sha256.Sum256(append([]byte(providerOrigin+c.base()+"\x00"), bytes...))
+	requestDigest := c.requestDigest(bytes)
 	storeCutoff, err := claim(ctx, attempt, hold, requestDigest)
 	if err != nil || storeCutoff.IsZero() {
 		return buildRef{}, errUncertain
