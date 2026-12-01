@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -9,16 +10,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
-const oidcCacheTTL = time.Hour
+const (
+	oidcCacheTTL     = time.Hour
+	maxOIDCTimestamp = 253402300799 // 9999-12-31T23:59:59Z
+)
 
 var (
 	ErrMissingBearerToken  = errors.New("missing bearer token")
@@ -42,6 +49,8 @@ type OIDCClaims struct {
 	Sub             string      `json:"sub"`
 	Exp             int64       `json:"exp"`
 	Nbf             int64       `json:"nbf,omitempty"`
+	Iat             int64       `json:"iat,omitempty"`
+	Jti             string      `json:"jti,omitempty"`
 	Repository      string      `json:"repository,omitempty"`
 	RepositoryOwner string      `json:"repository_owner,omitempty"`
 	WorkflowRef     string      `json:"workflow_ref,omitempty"`
@@ -187,8 +196,8 @@ func parseJWT(rawToken string) (jwtHeader, OIDCClaims, []byte, []byte, error) {
 	if err != nil {
 		return jwtHeader{}, OIDCClaims{}, nil, nil, fmt.Errorf("%w: decode claims: %v", ErrInvalidToken, err)
 	}
-	var claims OIDCClaims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+	claims, err := decodeOIDCClaims(payloadBytes)
+	if err != nil {
 		return jwtHeader{}, OIDCClaims{}, nil, nil, fmt.Errorf("%w: decode claims: %v", ErrInvalidToken, err)
 	}
 
@@ -200,16 +209,80 @@ func parseJWT(rawToken string) (jwtHeader, OIDCClaims, []byte, []byte, error) {
 	return header, claims, []byte(parts[0] + "." + parts[1]), signature, nil
 }
 
+func decodeOIDCClaims(payload []byte) (OIDCClaims, error) {
+	var claims OIDCClaims
+	if !utf8.Valid(payload) {
+		return claims, errors.New("claims must be valid UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return claims, errors.New("claims must be a JSON object")
+	}
+	destinations := map[string]interface{}{
+		"iss": &claims.Iss, "aud": &claims.Aud, "sub": &claims.Sub,
+		"exp": &claims.Exp, "nbf": &claims.Nbf, "iat": &claims.Iat, "jti": &claims.Jti,
+		"repository": &claims.Repository, "repository_owner": &claims.RepositoryOwner,
+		"workflow_ref": &claims.WorkflowRef, "job_workflow_ref": &claims.JobWorkflowRef,
+		"actor": &claims.Actor,
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return claims, err
+		}
+		name := token.(string)
+		foldedName := strings.ToLower(name)
+		if _, duplicate := seen[foldedName]; duplicate {
+			return claims, errors.New("duplicate claim name")
+		}
+		seen[foldedName] = struct{}{}
+
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return claims, err
+		}
+		destination, known := destinations[foldedName]
+		if !known {
+			continue
+		}
+		if name != foldedName || bytes.Equal(value, []byte("null")) {
+			return claims, fmt.Errorf("invalid %s claim", foldedName)
+		}
+		if err := json.Unmarshal(value, destination); err != nil {
+			return claims, fmt.Errorf("invalid %s claim type", name)
+		}
+		if str, ok := destination.(*string); ok && !validOIDCClaimString(*str) {
+			return claims, fmt.Errorf("invalid %s claim value", name)
+		}
+		if timestamp, ok := destination.(*int64); ok && (*timestamp <= 0 || *timestamp > maxOIDCTimestamp) {
+			return claims, fmt.Errorf("invalid %s claim value", name)
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return claims, errors.New("incomplete claims object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return claims, errors.New("unexpected data after claims object")
+	}
+	return claims, nil
+}
+
+func validOIDCClaimString(value string) bool {
+	return value != "" && value == strings.TrimSpace(value) &&
+		strings.IndexFunc(value, unicode.IsControl) == -1
+}
+
 func ValidateOIDCClaims(claims OIDCClaims, expectedAudience string, allowedIssuers []string) error {
-	if claims.Sub == "" {
+	if !validOIDCClaimString(claims.Sub) {
 		return ErrInvalidSubject
 	}
 
-	if expectedAudience != "" && !audienceMatches(claims.Aud, expectedAudience) {
+	if !audienceMatches(claims.Aud, expectedAudience) {
 		return ErrInvalidAudience
 	}
 
-	if len(allowedIssuers) == 0 {
+	if !validOIDCClaimString(claims.Iss) {
 		return ErrInvalidIssuer
 	}
 	for _, issuer := range allowedIssuers {
@@ -221,10 +294,15 @@ func ValidateOIDCClaims(claims OIDCClaims, expectedAudience string, allowedIssue
 }
 
 func validateOIDCTimeClaims(claims OIDCClaims, now time.Time) error {
+	if (claims.Nbf != 0 && claims.Nbf >= claims.Exp) ||
+		(claims.Iat != 0 && claims.Iat >= claims.Exp) {
+		return ErrInvalidToken
+	}
 	if claims.Exp == 0 || !now.Before(time.Unix(claims.Exp, 0)) {
 		return ErrTokenExpired
 	}
-	if claims.Nbf != 0 && now.Before(time.Unix(claims.Nbf, 0)) {
+	if (claims.Nbf != 0 && now.Before(time.Unix(claims.Nbf, 0))) ||
+		(claims.Iat != 0 && now.Before(time.Unix(claims.Iat, 0))) {
 		return ErrTokenNotValidYet
 	}
 	return nil
@@ -233,13 +311,17 @@ func validateOIDCTimeClaims(claims OIDCClaims, now time.Time) error {
 func audienceMatches(value interface{}, expected string) bool {
 	switch typed := value.(type) {
 	case string:
-		return typed == expected
+		return validOIDCClaimString(typed) && (expected == "" || typed == expected)
 	case []interface{}:
+		matched := false
 		for _, item := range typed {
-			if itemString, ok := item.(string); ok && itemString == expected {
-				return true
+			itemString, ok := item.(string)
+			if !ok || !validOIDCClaimString(itemString) {
+				return false
 			}
+			matched = matched || expected == "" || itemString == expected
 		}
+		return matched
 	}
 	return false
 }

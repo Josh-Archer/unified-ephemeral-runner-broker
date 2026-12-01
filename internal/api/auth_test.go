@@ -96,6 +96,50 @@ func TestVerifyTokenRejectsExpiredToken(t *testing.T) {
 	}
 }
 
+func TestVerifyTokenValidatesClaimPayload(t *testing.T) {
+	key := mustRSAKey(t)
+	issuer := newOIDCTestIssuer(t, key, "test-key")
+	verifier := NewOIDCVerifier()
+	verifier.now = func() time.Time { return time.Unix(2000, 0) }
+
+	for _, tc := range []struct {
+		name     string
+		fields   string
+		audience string
+		wantErr  error
+	}{
+		{"valid array and extension", `"aud":["other","broker"],"sub":"custom:subject","exp":3000,"nbf":1800,"iat":1900,"jti":"token-id","extension":{"value":true}`, "broker", nil},
+		{"valid audience without configured match", `"aud":"other","sub":"custom:subject","exp":3000`, "", nil},
+		{"missing audience", `"sub":"subject","exp":3000`, "", ErrInvalidAudience},
+		{"empty audience array", `"aud":[],"sub":"subject","exp":3000`, "", ErrInvalidAudience},
+		{"mixed audience array", `"aud":["broker",42],"sub":"subject","exp":3000`, "broker", ErrInvalidAudience},
+		{"blank audience entry", `"aud":["broker"," "],"sub":"subject","exp":3000`, "broker", ErrInvalidAudience},
+		{"missing subject", `"aud":"broker","exp":3000`, "broker", ErrInvalidSubject},
+		{"blank subject", `"aud":"broker","sub":" ","exp":3000`, "broker", ErrInvalidToken},
+		{"string expiration", `"aud":"broker","sub":"subject","exp":"3000"`, "broker", ErrInvalidToken},
+		{"out of range expiration", `"aud":"broker","sub":"subject","exp":253402300800`, "broker", ErrInvalidToken},
+		{"missing expiration", `"aud":"broker","sub":"subject"`, "broker", ErrTokenExpired},
+		{"null not-before", `"aud":"broker","sub":"subject","exp":3000,"nbf":null`, "broker", ErrInvalidToken},
+		{"negative not-before", `"aud":"broker","sub":"subject","exp":3000,"nbf":-1`, "broker", ErrInvalidToken},
+		{"future not-before", `"aud":"broker","sub":"subject","exp":3000,"nbf":2001`, "broker", ErrTokenNotValidYet},
+		{"empty validity window", `"aud":"broker","sub":"subject","exp":3000,"nbf":3000`, "broker", ErrInvalidToken},
+		{"future issued-at", `"aud":"broker","sub":"subject","exp":3000,"iat":2001`, "broker", ErrTokenNotValidYet},
+		{"duplicate claim", `"aud":"broker","sub":"subject","sub":"subject","exp":3000`, "broker", ErrInvalidToken},
+		{"noncanonical claim name", `"aud":"broker","SUB":"subject","exp":3000`, "broker", ErrInvalidToken},
+		{"invalid optional claim type", `"aud":"broker","sub":"subject","exp":3000,"actor":42`, "broker", ErrInvalidToken},
+		{"control in optional claim", `"aud":"broker","sub":"subject","exp":3000,"repository":"owner/repo\n"`, "broker", ErrInvalidToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"iss":%q,%s}`, issuer.URL, tc.fields)
+			token := signOIDCPayload(t, key, "test-key", []byte(payload))
+			_, err := verifier.VerifyToken(context.Background(), token, tc.audience, []string{issuer.URL})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("VerifyToken error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateOIDCClaims(t *testing.T) {
 	claims := OIDCClaims{
 		Iss: "https://token.actions.githubusercontent.com",
@@ -237,11 +281,17 @@ func newOIDCTestIssuer(t *testing.T, key *rsa.PrivateKey, kid string) *httptest.
 func signedOIDCToken(t *testing.T, key *rsa.PrivateKey, kid string, claims OIDCClaims) string {
 	t.Helper()
 
-	headerBytes, err := json.Marshal(jwtHeader{Alg: "RS256", Kid: kid, Typ: "JWT"})
+	claimsBytes, err := json.Marshal(claims)
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimsBytes, err := json.Marshal(claims)
+	return signOIDCPayload(t, key, kid, claimsBytes)
+}
+
+func signOIDCPayload(t *testing.T, key *rsa.PrivateKey, kid string, claimsBytes []byte) string {
+	t.Helper()
+
+	headerBytes, err := json.Marshal(jwtHeader{Alg: "RS256", Kid: kid, Typ: "JWT"})
 	if err != nil {
 		t.Fatal(err)
 	}
