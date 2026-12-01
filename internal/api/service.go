@@ -1779,6 +1779,22 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// expiryRunnerEvidence describes what the broker observed, not whether the
+// provider actually started a runner. Static labels are marked registered
+// during allocation and are not a registration signal.
+func expiryRunnerEvidence(status model.AllocationStatus, staticLabel bool) string {
+	if status.ClaimedAt != nil && !status.ClaimedAt.IsZero() {
+		return "claimed"
+	}
+	if staticLabel {
+		return "static_label_unclaimed"
+	}
+	if status.RegisteredAt != nil && !status.RegisteredAt.IsZero() {
+		return "registered_unclaimed"
+	}
+	return "no_registration_or_claim"
+}
+
 func (s *Service) SweepExpired(now time.Time) int {
 	updated := 0
 	grace := s.reaperGrace()
@@ -1828,11 +1844,12 @@ func (s *Service) SweepExpired(now time.Time) int {
 						s.observer.ObserveAllocationExpired(status.Pool, status.SelectedBackend, reason)
 						s.recordRegistrationExpiry(status.Pool, status.SelectedBackend, now)
 						logAllocationEvent(context.Background(), "allocation_expired", map[string]string{
-							"allocation_id": allocationIDLabel(status.ID),
-							"pool":          string(status.Pool),
-							"backend":       string(status.SelectedBackend),
-							"runner_label":  strings.TrimSpace(status.RunnerLabel),
-							"reason":        reason,
+							"allocation_id":   allocationIDLabel(status.ID),
+							"pool":            string(status.Pool),
+							"backend":         string(status.SelectedBackend),
+							"runner_label":    strings.TrimSpace(status.RunnerLabel),
+							"reason":          reason,
+							"runner_evidence": expiryRunnerEvidence(status, isStatic),
 						})
 						updated++
 					}
@@ -1890,11 +1907,12 @@ func (s *Service) SweepExpired(now time.Time) int {
 					"state":         string(nextState),
 				})
 				logAllocationEvent(context.Background(), "allocation_"+string(nextState), map[string]string{
-					"allocation_id": allocationIDLabel(status.ID),
-					"pool":          string(status.Pool),
-					"backend":       string(status.SelectedBackend),
-					"runner_label":  strings.TrimSpace(status.RunnerLabel),
-					"reason":        "stale_label_without_finalize",
+					"allocation_id":   allocationIDLabel(status.ID),
+					"pool":            string(status.Pool),
+					"backend":         string(status.SelectedBackend),
+					"runner_label":    strings.TrimSpace(status.RunnerLabel),
+					"reason":          "stale_label_without_finalize",
+					"runner_evidence": expiryRunnerEvidence(status, s.isStaticLabelBackend(status.Pool, status.SelectedBackend)),
 				})
 				updated++
 			}
