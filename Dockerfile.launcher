@@ -3,8 +3,10 @@ FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0
 
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
+# The Azure Ubuntu mirror serves all Noble pockets signed by the Ubuntu archive key.
 RUN --mount=type=bind,from=apt-ca,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/uecb-apt-ca.crt \
-  sed -Ei 's%^(URIs:[[:space:]]+)http://((archive|security)\.ubuntu\.com/ubuntu|ports\.ubuntu\.com/ubuntu-ports)(/?)$%\1https://\2\4%' /etc/apt/sources.list.d/ubuntu.sources \
+  sed -Ei -e 's%^(URIs:[[:space:]]+)https?://(archive|security)\.ubuntu\.com/ubuntu(/?)$%\1https://azure.archive.ubuntu.com/ubuntu\3%' \
+    -e 's%^(URIs:[[:space:]]+)http://ports\.ubuntu\.com/ubuntu-ports(/?)$%\1https://ports.ubuntu.com/ubuntu-ports\2%' /etc/apt/sources.list.d/ubuntu.sources \
   && ! grep -qE '^URIs:[[:space:]]+http:' /etc/apt/sources.list.d/ubuntu.sources \
   && printf '%s\n' 'Acquire::Retries "2";' 'Acquire::https::Timeout "30";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/99uecb-network \
   && apt-get -o Acquire::https::CaInfo=/tmp/uecb-apt-ca.crt update \
