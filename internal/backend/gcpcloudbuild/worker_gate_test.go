@@ -2,7 +2,8 @@ package gcpcloudbuild
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -24,21 +25,40 @@ func (f testWorkerClaims) ClaimCloudBuildWorker(ctx context.Context, c store.Clo
 }
 
 func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
-	_, account, now := candidate()
+	shape, account, now := candidate()
 	principal := "123456789012345678901"
 	sa := "pilot-runner@pilot-project.iam.gserviceaccount.com"
 	build := "projects/pilot-project/locations/us-central1/builds/" + exampleBuild
 	binding := workerBinding{
 		Hold: store.CloudBuildHold{Attempt: exampleAttempt, Account: account.BillingAccount,
-			WindowID: "fixture", RequestSHA: sha256.Sum256([]byte("fixture")), BillableSeconds: 150, QueueSeconds: 60},
+			WindowID: "fixture", BillableSeconds: 150, QueueSeconds: 60},
 		BuildID: exampleBuild, WorkerSubject: principal, WorkerIdentity: sa,
 	}
 	evidence := workerEvidence{Audience: workerAudience(build, exampleAttempt), WorkerSubject: principal, WorkerIdentity: sa,
 		BuildName: build, Attempt: exampleAttempt, Issued: now.Add(-time.Second), Expires: now.Add(time.Minute)}
 	wantProviderSA := "projects/pilot-project/serviceAccounts/" + sa
+	var submitted map[string]any
+	submitter := fixture(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		wire, err := io.ReadAll(r.Body)
+		if err != nil || json.Unmarshal(wire, &submitted) != nil {
+			t.Fatalf("cannot read submitted fixture body: %v", err)
+		}
+		return reply(200, `{"metadata":{"build":`+responseBuild("QUEUED")+`}}`), nil
+	})
+	if _, err := submitter.submit(context.Background(), exampleAttempt, shape, account, func() time.Time { return now },
+		func(_ context.Context, _ string, _ Hold, digest [32]byte) (time.Time, error) {
+			binding.Hold.RequestSHA = digest
+			return now.Add(time.Minute), nil
+		}); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		alter                      func(*workerEvidence)
 		providerSA, providerStatus string
+		mutate                     func(map[string]any)
 		valid                      bool
 	}{
 		"success and replay rejected": {providerSA: wantProviderSA, providerStatus: "WORKING", valid: true},
@@ -49,6 +69,14 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 		"wrong attempt":               {alter: func(e *workerEvidence) { e.Attempt = exampleBuild }},
 		"wrong live principal":        {providerSA: wantProviderSA + "-other", providerStatus: "WORKING"},
 		"terminal build":              {providerSA: wantProviderSA, providerStatus: "SUCCESS"},
+		"changed script":              {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["steps"].([]any)[0].(map[string]any)["script"] = "echo no" }},
+		"changed image": {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) {
+			spec["steps"].([]any)[0].(map[string]any)["name"] = "example.test/different"
+		}},
+		"added source":    {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["source"] = map[string]any{"repoSource": "other"} }},
+		"paid pool added": {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["options"].(map[string]any)["pool"] = map[string]any{"name": "other"} }},
+		"longer timeout":  {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["timeout"] = "900s" }},
+		"unknown input":   {providerSA: wantProviderSA, providerStatus: "WORKING", mutate: func(spec map[string]any) { spec["runtimeProfile"] = map[string]any{"override": true} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gets, claims := 0, 0
@@ -60,7 +88,22 @@ func TestCloudBuildWorkerGateRequiresTwoProofsAndConsumesOnce(t *testing.T) {
 				if tc.providerSA == "" {
 					t.Fatal("unverified assertion reached provider")
 				}
-				return reply(200, strings.TrimSuffix(responseBuild(tc.providerStatus), "}")+`,"serviceAccount":"`+tc.providerSA+`"}`), nil
+				wire, _ := json.Marshal(submitted)
+				var got map[string]any
+				if json.Unmarshal(wire, &got) != nil || json.Unmarshal([]byte(responseBuild(tc.providerStatus)), &got) != nil {
+					t.Fatal("fixture JSON invalid")
+				}
+				got["serviceAccount"] = tc.providerSA
+				got["timing"] = map[string]any{"BUILD": map[string]any{"startTime": now.Format(time.RFC3339)}}
+				got["steps"].([]any)[0].(map[string]any)["pullTiming"] = map[string]any{"startTime": now.Format(time.RFC3339)}
+				if tc.mutate != nil {
+					tc.mutate(got)
+				}
+				data, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reply(200, string(data)), nil
 			})
 			gate := workerGate{client: provider, now: func() time.Time { return now },
 				verifier: testWorkerVerifier(func(_ context.Context, asserted, aud string) (workerEvidence, error) {

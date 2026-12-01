@@ -101,3 +101,13 @@ correctly signed Google service-account token still cannot prove which build
 is using a shared account. There is no live source for an exclusive lease:
 the deployment must establish unique build principals and prevent all other
 token minting or assignment before this registration path can be exposed.
+
+The worker gate also checks the exact read-back build program against the
+request digest already stored with the hold. It removes only documented
+provider output fields, verifies the one pinned step, and compares the
+canonical remaining request, including image, account, timeout, queue TTL
+and billed options. Extra source, runtime overrides, private pools or
+unknown fields cannot authorize the claim. This check fails closed if
+Google normalizes or omits a request field; check real response compatibility
+before opening any registration path. A matching request still does not
+prove exclusive service-account assignment or zero cost.

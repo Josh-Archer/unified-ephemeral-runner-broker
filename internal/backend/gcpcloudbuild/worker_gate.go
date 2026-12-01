@@ -68,7 +68,7 @@ func (g workerGate) claim(ctx context.Context, binding workerBinding, assertion 
 		return ErrUnverified
 	}
 	// Check the provider independently, even when attestation is valid.
-	build, err := g.client.status(ctx, binding.BuildID, binding.Hold.Attempt)
+	build, err := g.client.workerStatus(ctx, binding.BuildID, binding.Hold.Attempt, binding.Hold.RequestSHA)
 	if err != nil || build.Project != g.client.project || build.Status != "WORKING" ||
 		build.ServiceAccount != "projects/"+g.client.project+"/serviceAccounts/"+binding.WorkerIdentity {
 		return ErrUnverified
