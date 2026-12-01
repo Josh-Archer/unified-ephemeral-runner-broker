@@ -1,6 +1,8 @@
 import importlib.util
+import json
 import sys
 import tempfile
+import traceback
 import types
 import unittest
 from pathlib import Path
@@ -101,10 +103,67 @@ class LambdaHandlerTests(unittest.TestCase):
             self._invoke('echo "boom $UECB_JIT_CONFIG"; exit 3\n')
 
         self.assertNotIn(JIT, str(raised.exception))
-        self.assertIn("boom ***", str(raised.exception))
+        self.assertIn("boom ***", self.table.writes[-1]["error"]["message"])
         self.assertNotIn(JIT, repr(self.table.writes))
         self.assertEqual(self.table.writes[-1]["status"], "FAILED")
         self.assertFalse(Path(f"/tmp/uecb-lambda-test-{self.scratch.name}").exists())
+
+    def test_status_logs_and_lambda_traceback_omit_runner_configuration(self):
+        github = {
+            "scope_type": "private-scope",
+            "target_url": "https://github.example/private-target",
+            "organization": "private-org",
+            "owner": "private-owner",
+            "repository": "private-repo",
+        }
+        event = {
+            "execution_id": f"test-{self.scratch.name}",
+            "jit_config": JIT,
+            "github": github,
+            "runner_labels": "private-label",
+            "details_url": "https://broker.example/private-details",
+        }
+        runner_output = " ".join(["private-runner-env", *github.values(), event["runner_labels"]])
+        for returncode, status in ((0, "SUCCEEDED"), (3, "FAILED")):
+            with self.subTest(status=status), self.assertLogs(handler.logger) as logs:
+                script = f'echo "{runner_output} $UECB_JIT_CONFIG"; exit {returncode}\n'
+                runtime_log = ""
+                if returncode == 0:
+                    self.assertTrue(self._invoke(script, event)["ok"])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "^Runner execution failed$"):
+                        try:
+                            self._invoke(script, event)
+                        except RuntimeError:
+                            runtime_log = traceback.format_exc()
+                            raise
+                    self.assertIn(runner_output, self.table.writes[-1]["error"]["message"])
+
+                self.assertEqual(
+                    [json.loads(record.getMessage()) for record in logs.records],
+                    [
+                        {"event": "runner_status_updated", "status": "IN_PROGRESS"},
+                        {"event": "runner_status_updated", "status": status},
+                    ],
+                )
+                combined_logs = "\n".join([*logs.output, runtime_log])
+                for sensitive in (
+                    *github, *github.values(), JIT, event["runner_labels"],
+                    event["details_url"], "private-runner-env",
+                ):
+                    self.assertNotIn(sensitive, combined_logs)
+
+    def test_failed_status_write_omits_error_details_from_lambda_traceback(self):
+        sensitive = "private-status-write-details"
+        with (
+            patch.object(self.table, "put_item", side_effect=[None, RuntimeError(sensitive)]),
+            self.assertRaisesRegex(RuntimeError, "^Could not write failed runner status$"),
+        ):
+            try:
+                self._invoke("exit 3\n")
+            except RuntimeError:
+                self.assertNotIn(sensitive, traceback.format_exc())
+                raise
 
     def test_processes_left_by_a_job_do_not_outlive_it(self):
         marker = self.scratch / "survivor"

@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 import shutil
 import signal
@@ -9,6 +11,7 @@ from pathlib import Path
 import boto3
 
 
+logger = logging.getLogger(__name__)
 dynamodb = boto3.resource("dynamodb")
 RUNNER_ENTRYPOINT = "/opt/uecb/runner-entrypoint.sh"
 
@@ -23,6 +26,9 @@ def _merge_status(execution_id, **changes):
     existing.update(changes)
     existing["ttl"] = int(time.time()) + 86400
     table.put_item(Item=existing)
+    # Allowlist the handler's status value. The record can contain runner output
+    # and configuration, including fields carried over from previous writes.
+    logger.info(json.dumps({"event": "runner_status_updated", "status": changes["status"]}))
 
 
 # Everything the runner gets from the function's environment. Job steps inherit
@@ -142,14 +148,19 @@ def lambda_handler(event, _context):
         return {"ok": True, "execution_id": execution_id}
     except Exception as exc:
         message = log_tail() or "".join(traceback.format_exception_only(type(exc), exc)).strip()
-        _merge_status(
-            execution_id,
-            status="FAILED",
-            complete=True,
-            success=False,
-            error={"message": message},
-            finished_at=int(time.time()),
-        )
-        raise
+        try:
+            _merge_status(
+                execution_id,
+                status="FAILED",
+                complete=True,
+                success=False,
+                error={"message": message},
+                finished_at=int(time.time()),
+            )
+        except Exception:
+            raise RuntimeError("Could not write failed runner status") from None
+        # The Lambda runtime logs uncaught exceptions. Keep runner diagnostics
+        # in the status record and suppress the original exception in logs.
+        raise RuntimeError("Runner execution failed") from None
     finally:
         shutil.rmtree(work_root, ignore_errors=True)
