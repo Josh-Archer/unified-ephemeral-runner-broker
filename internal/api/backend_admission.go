@@ -218,7 +218,24 @@ func (a *backendAdmission) allow(pool model.PoolName, name model.BackendName, cf
 		}
 	}
 	if !warm && cfg.RateLimit.Enabled {
-		return a.rateLimitDecision(pool, name, cfg.RateLimit, now, consume)
+		decision := a.rateLimitDecision(pool, name, cfg.RateLimit, now, consume)
+		if !decision.Allowed {
+			return decision
+		}
+	}
+	if !warm && cfg.RateLimit.RollingDayStarts != 0 {
+		// A backend without the durable reservation contract must never launch.
+		ledger, ok := a.shared.(interface {
+			AdmitRollingDayStart(string, int, time.Time, bool) (bool, error)
+		})
+		if !ok || cfg.RateLimit.RollingDayStarts < 0 {
+			return backendAdmissionDecision{Allowed: false, Reason: "rate-limited", State: circuitStateClosed}
+		}
+		allowed, err := ledger.AdmitRollingDayStart(store.AdmissionKey(pool, name), cfg.RateLimit.RollingDayStarts, now, consume)
+		if err != nil || !allowed {
+			// The existing rate-limit fallback keeps other backends eligible.
+			return backendAdmissionDecision{Allowed: false, Reason: "rate-limited", State: circuitStateClosed}
+		}
 	}
 	return backendAdmissionDecision{Allowed: true, State: circuitStateClosed}
 }
