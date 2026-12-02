@@ -67,6 +67,9 @@ func validateAll(cfg model.BrokerConfig) error {
 		return err
 	}
 	for _, pool := range cfg.Pools {
+		if pool.Backends[model.BackendAzureContainerAppsJobs].Enabled {
+			return fmt.Errorf("pool %s backend %s: activation requires a verified subscription-wide Consumption free-tier ledger that reserves vCPU and GiB seconds before start", pool.Name, model.BackendAzureContainerAppsJobs)
+		}
 		if pool.Backends[model.BackendGCPCloudBuild].Enabled {
 			return fmt.Errorf("pool %s backend %s: activation requires a verified per-billing-account free-tier ledger and provider adapter", pool.Name, model.BackendGCPCloudBuild)
 		}
@@ -300,7 +303,7 @@ func validatePerRepositoryScope(cfg model.BrokerConfig) error {
 func validateRunnerRegistration(cfg model.BrokerConfig) error {
 	external := map[model.BackendName]bool{
 		model.BackendCodeBuild: true, model.BackendLambda: true, model.BackendCloudRun: true,
-		model.BackendAzureFunctions: true, model.BackendAzureVM: true,
+		model.BackendAzureFunctions: true, model.BackendAzureContainerAppsJobs: true, model.BackendAzureVM: true,
 		model.BackendEC2: true, model.BackendGCE: true,
 	}
 	for _, pool := range cfg.Pools {
@@ -353,7 +356,7 @@ func validateKubernetesBackends(cfg model.BrokerConfig) error {
 	aliases := map[model.BackendName]model.BackendConfig{}
 	guardedTargets := map[model.BackendName]model.BackendConfig{}
 	validName := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	builtin := map[model.BackendName]bool{model.BackendARC: true, model.BackendKubernetes: true, model.BackendCodeBuild: true, model.BackendLambda: true, model.BackendCloudRun: true, model.BackendAzureFunctions: true, model.BackendAzureVM: true, model.BackendEC2: true, model.BackendGCE: true, model.BackendDesktop: true}
+	builtin := map[model.BackendName]bool{model.BackendARC: true, model.BackendKubernetes: true, model.BackendCodeBuild: true, model.BackendLambda: true, model.BackendCloudRun: true, model.BackendAzureFunctions: true, model.BackendAzureContainerAppsJobs: true, model.BackendAzureVM: true, model.BackendEC2: true, model.BackendGCE: true, model.BackendDesktop: true}
 	for _, pool := range cfg.Pools {
 		for name, backendCfg := range pool.Backends {
 			prefix := fmt.Sprintf("pools[%s].backends[%s]", pool.Name, name)

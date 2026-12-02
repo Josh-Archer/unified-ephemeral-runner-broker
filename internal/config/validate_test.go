@@ -655,3 +655,18 @@ func TestValidateRunnerRegistration(t *testing.T) {
 		t.Fatal("jit beside a managed azure-vm pool must be rejected")
 	}
 }
+
+func TestAzureContainerAppsJobsStagedUntilQuotaReservation(t *testing.T) {
+	cfg := Default()
+	name := model.BackendAzureContainerAppsJobs
+	cfg.Pools[0].Backends[name] = model.BackendConfig{Enabled: false, MaxRunners: 1, Registration: model.RunnerRegistrationJIT, SecretRef: "uecb-azure-container-apps-jobs"}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("disabled Azure Jobs configuration should be installable: %v", err)
+	}
+	entry := cfg.Pools[0].Backends[name]
+	entry.Enabled = true
+	cfg.Pools[0].Backends[name] = entry
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "subscription-wide Consumption free-tier ledger") {
+		t.Fatalf("Azure Jobs activation must fail closed, got %v", err)
+	}
+}

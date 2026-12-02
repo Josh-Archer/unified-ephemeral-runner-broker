@@ -41,6 +41,9 @@ jobs:
           - name: azure-functions
             package: uecb-azure-functions
             dockerfile: Dockerfile.azure-functions
+          - name: azure-container-apps-job
+            package: uecb-azure-container-apps-job
+            dockerfile: Dockerfile.azure-container-apps-job
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

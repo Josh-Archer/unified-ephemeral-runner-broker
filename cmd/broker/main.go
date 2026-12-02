@@ -15,6 +15,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/api"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
 	arcbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/arc"
+	azurejobsbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/azurecontainerjobs"
 	azurebackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/azurefunctions"
 	azurevmbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/azurevm"
 	cloudbackend "github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend/cloudrun"
@@ -444,13 +445,14 @@ func buildRegistry(cfg model.BrokerConfig, secretReader runtime.SecretReader, ru
 		lambdabackend.New(cfg, secretReader),
 		cloudbackend.New(cfg, secretReader),
 		azurebackend.New(cfg, secretReader),
+		azurejobsbackend.New(cfg, secretReader, registrar),
 		azureVMBackend(cfg, secretReader, registrar),
 		desktopBackend,
 		kubernetesbackend.New(cfg, runnerPods, registrar),
 		ec2backend.New(cfg, secretReader),
 		gcebackend.New(cfg, secretReader),
 	}
-	seen := map[model.BackendName]bool{model.BackendARC: true}
+	seen := map[model.BackendName]bool{model.BackendARC: true, model.BackendAzureContainerAppsJobs: true}
 	for _, pool := range cfg.Pools {
 		for name, target := range pool.Backends {
 			if target.Driver == "kubernetes" && !seen[name] {

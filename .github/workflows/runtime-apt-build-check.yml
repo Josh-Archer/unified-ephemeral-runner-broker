@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'Dockerfile.cloud-run'
+      - 'Dockerfile.azure-container-apps-job'
       - 'Dockerfile.launcher'
       - 'Dockerfile.lambda'
       - 'docker/lambda/handler.py'
@@ -22,6 +23,8 @@ jobs:
       matrix:
         include:
           - image: cloud-run
+            platforms: linux/amd64
+          - image: azure-container-apps-job
             platforms: linux/amd64
           - image: lambda
             platforms: linux/amd64
