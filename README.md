@@ -1399,3 +1399,5 @@ same driver in every pool using that name. The target then creates JIT runner
 pods, enforces Kubernetes capacity and owns cleanup; the legacy label-only ARC
 adapter is replaced. This preserves explicit backend pins and ARC-first
 selection without changing consuming workflows.
+
+For the staged queue-free Azure runner backend, see [Azure Container Apps Jobs](docs/azure-container-apps-jobs.md).

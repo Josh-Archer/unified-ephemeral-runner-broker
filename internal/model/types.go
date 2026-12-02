@@ -8,16 +8,17 @@ import (
 type BackendName string
 
 const (
-	BackendARC            BackendName = "arc"
-	BackendCodeBuild      BackendName = "codebuild"
-	BackendLambda         BackendName = "lambda"
-	BackendCloudRun       BackendName = "cloud-run"
-	BackendGCPCloudBuild  BackendName = "gcp-cloud-build" // Reserved; config cannot enable this backend.
-	BackendAzureFunctions BackendName = "azure-functions"
-	BackendAzureVM        BackendName = "azure-vm"
-	BackendEC2            BackendName = "ec2"
-	BackendGCE            BackendName = "gce"
-	BackendDesktop        BackendName = "desktop"
+	BackendARC                    BackendName = "arc"
+	BackendCodeBuild              BackendName = "codebuild"
+	BackendLambda                 BackendName = "lambda"
+	BackendCloudRun               BackendName = "cloud-run"
+	BackendGCPCloudBuild          BackendName = "gcp-cloud-build" // Reserved; config cannot enable this backend.
+	BackendAzureFunctions         BackendName = "azure-functions"
+	BackendAzureContainerAppsJobs BackendName = "azure-container-apps-jobs"
+	BackendAzureVM                BackendName = "azure-vm"
+	BackendEC2                    BackendName = "ec2"
+	BackendGCE                    BackendName = "gce"
+	BackendDesktop                BackendName = "desktop"
 	// BackendKubernetes launches one runner pod per allocation in the broker's
 	// cluster. Unlike arc it does not depend on a pre-registered scale set, so
 	// it works with github.scope.type owner.

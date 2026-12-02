@@ -242,7 +242,7 @@ func CostClass(name model.BackendName, cfg model.BackendConfig) int {
 	switch name {
 	case model.BackendARC, model.BackendKubernetes, model.BackendDesktop:
 		return 10
-	case model.BackendAzureFunctions:
+	case model.BackendAzureFunctions, model.BackendAzureContainerAppsJobs:
 		return 30
 	case model.BackendLambda:
 		return 40

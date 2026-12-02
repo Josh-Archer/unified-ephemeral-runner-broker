@@ -45,6 +45,7 @@ var preferredBackendOrder = []model.BackendName{
 	model.BackendLambda,
 	model.BackendCloudRun,
 	model.BackendAzureFunctions,
+	model.BackendAzureContainerAppsJobs,
 	model.BackendAzureVM,
 	model.BackendEC2,
 	model.BackendGCE,

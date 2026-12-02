@@ -478,7 +478,7 @@ func backendProvider(backendName model.BackendName, backendCfg model.BackendConf
 		return "aws"
 	case model.BackendCloudRun, model.BackendGCE:
 		return "gcp"
-	case model.BackendAzureFunctions, model.BackendAzureVM:
+	case model.BackendAzureFunctions, model.BackendAzureContainerAppsJobs, model.BackendAzureVM:
 		return "azure"
 	default:
 		return ""

@@ -1,0 +1,46 @@
+# Bootstrap TLS without disabling verification before Ubuntu installs its own CA package.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS apt-ca
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    UECB_PROVIDER=azure-container-apps-jobs \
+    NODE_MAJOR=24
+
+# The Azure Ubuntu mirror serves all Noble pockets signed by the Ubuntu archive key.
+RUN --mount=type=bind,from=apt-ca,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/uecb-apt-ca.crt \
+  sed -Ei -e 's%^(URIs:[[:space:]]+)https?://(archive|security)\.ubuntu\.com/ubuntu(/?)$%\1https://azure.archive.ubuntu.com/ubuntu\3%' \
+    -e 's%^(URIs:[[:space:]]+)http://ports\.ubuntu\.com/ubuntu-ports(/?)$%\1https://ports.ubuntu.com/ubuntu-ports\2%' /etc/apt/sources.list.d/ubuntu.sources \
+  && ! grep -qE '^URIs:[[:space:]]+http:' /etc/apt/sources.list.d/ubuntu.sources \
+  && printf '%s\n' 'Acquire::Retries "2";' 'Acquire::https::Timeout "30";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/99uecb-network \
+  && apt-get -o Acquire::https::CaInfo=/tmp/uecb-apt-ca.crt update \
+  && apt-get -o Acquire::https::CaInfo=/tmp/uecb-apt-ca.crt install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    git \
+    gzip \
+    jq \
+    libicu74 \
+    python3 \
+    tar \
+    xz-utils \
+    unzip \
+    zstd \
+  && curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
+  && apt-get install -y --no-install-recommends nodejs \
+  && node --version \
+  && rm -f /etc/apt/apt.conf.d/99uecb-network \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /bootstrap
+COPY docker/launcher/entrypoint.sh /bootstrap/entrypoint.sh
+RUN chmod +x /bootstrap/entrypoint.sh \
+  && groupadd --gid 10001 runner \
+  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash runner \
+  && install -d -o runner -g runner /runner
+
+ENV HOME=/home/runner
+USER 10001:10001
+
+ENTRYPOINT ["/bootstrap/entrypoint.sh"]

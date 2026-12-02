@@ -6,7 +6,7 @@ import "strings"
 // allocation and must not hold always-on warm runners.
 func IsServerlessBackend(name BackendName) bool {
 	switch name {
-	case BackendCodeBuild, BackendLambda, BackendCloudRun, BackendAzureFunctions:
+	case BackendCodeBuild, BackendLambda, BackendCloudRun, BackendAzureFunctions, BackendAzureContainerAppsJobs:
 		return true
 	default:
 		return false
