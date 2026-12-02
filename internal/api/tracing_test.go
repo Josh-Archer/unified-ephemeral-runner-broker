@@ -35,9 +35,11 @@ func TestAllocateFinalizeCancelEmitTracesAndMetrics(t *testing.T) {
 	exporter := installTestTracer(t)
 	service := newServiceWithConfig(nil)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 	handler := server.Handler()
 
 	allocateReq := httptest.NewRequest(http.MethodPost, "/v1/allocations", bytes.NewBufferString(`{"pool":"full","job_timeout":"15m"}`))
+	allocateReq.Header.Set("Authorization", "Bearer "+token)
 	allocateReq.Header.Set(correlationIDHeader, "trace-correlation-1")
 	allocateRec := httptest.NewRecorder()
 	handler.ServeHTTP(allocateRec, allocateReq)
@@ -51,6 +53,7 @@ func TestAllocateFinalizeCancelEmitTracesAndMetrics(t *testing.T) {
 	}
 
 	completeReq := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/complete", bytes.NewBufferString(`{"state":"completed"}`))
+	completeReq.Header.Set("Authorization", "Bearer "+token)
 	completeReq.Header.Set(correlationIDHeader, "trace-correlation-1")
 	completeRec := httptest.NewRecorder()
 	handler.ServeHTTP(completeRec, completeReq)
@@ -60,6 +63,7 @@ func TestAllocateFinalizeCancelEmitTracesAndMetrics(t *testing.T) {
 
 	// Second allocation so cancel path is exercised independently.
 	allocate2 := httptest.NewRequest(http.MethodPost, "/v1/allocations", bytes.NewBufferString(`{"pool":"full","job_timeout":"15m"}`))
+	allocate2.Header.Set("Authorization", "Bearer "+token)
 	allocate2.Header.Set(correlationIDHeader, "trace-correlation-2")
 	allocate2Rec := httptest.NewRecorder()
 	handler.ServeHTTP(allocate2Rec, allocate2)
@@ -72,6 +76,7 @@ func TestAllocateFinalizeCancelEmitTracesAndMetrics(t *testing.T) {
 	}
 
 	cancelReq := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation2.ID+"/cancel", nil)
+	cancelReq.Header.Set("Authorization", "Bearer "+token)
 	cancelReq.Header.Set(correlationIDHeader, "trace-correlation-2")
 	cancelRec := httptest.NewRecorder()
 	handler.ServeHTTP(cancelRec, cancelReq)

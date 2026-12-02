@@ -101,7 +101,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAllocations(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.authorize(r)
+	claims, err := s.authorize(r, s.allowAnon)
 	if err != nil {
 		if errors.Is(err, ErrOIDCPolicyDenied) {
 			s.writeError(w, http.StatusForbidden, err)
@@ -149,7 +149,7 @@ func retryAfterSeconds(retryAfter time.Time, now time.Time) string {
 }
 
 func (s *Server) handleAllocationByID(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.authorize(r)
+	claims, err := s.authorize(r, false)
 	if err != nil {
 		if errors.Is(err, ErrOIDCPolicyDenied) {
 			s.writeError(w, http.StatusForbidden, err)
@@ -294,11 +294,11 @@ func (s *Server) handleAllocationByID(w http.ResponseWriter, r *http.Request) {
 
 // authorize verifies the bearer token (when present) and enforces OIDC allowlist
 // policy for authenticated callers. Anonymous access is only permitted when
-// allowUnauthenticated is enabled.
-func (s *Server) authorize(r *http.Request) (OIDCClaims, error) {
+// the route permits it.
+func (s *Server) authorize(r *http.Request, allowAnonymous bool) (OIDCClaims, error) {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if authHeader == "" {
-		if s.allowAnon {
+		if allowAnonymous {
 			return OIDCClaims{}, nil
 		}
 		return OIDCClaims{}, ErrMissingBearerToken
@@ -321,13 +321,8 @@ func (s *Server) authorize(r *http.Request) (OIDCClaims, error) {
 	return claims, nil
 }
 
-// authorizeAllocationAccess enforces ownership on get/cancel/complete.
-// When allowUnauthenticated is enabled and the request has no subject, ownership
-// checks are skipped so local/test modes and runner callbacks keep working.
+// authorizeAllocationAccess enforces ownership on allocation lookups and updates.
 func (s *Server) authorizeAllocationAccess(claims OIDCClaims, id string) error {
-	if s.allowAnon && claims.Sub == "" {
-		return nil
-	}
 	status, ok := s.service.Get(id)
 	if !ok {
 		return ErrAllocationNotFound

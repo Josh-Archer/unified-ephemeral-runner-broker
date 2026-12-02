@@ -391,11 +391,13 @@ func TestE2EFailureBackendOutageToFallbackExpiryAndQuarantineWebhook(t *testing.
 	service.SetLifecycleNotifier(dispatcher)
 
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 	handler := server.Handler()
 
 	postJSON := func(path, payload string, wantCode int) model.AllocationStatus {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(payload))
+		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -413,6 +415,7 @@ func TestE2EFailureBackendOutageToFallbackExpiryAndQuarantineWebhook(t *testing.
 	getAllocation := func(id string) model.AllocationStatus {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/allocations/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

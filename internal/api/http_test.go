@@ -260,6 +260,7 @@ func TestHandleAllocationRejectsCrossTenantOwnership(t *testing.T) {
 	now := time.Unix(2000, 0)
 	key := mustRSAKey(t)
 	issuer := configureSignedOIDC(t, server, key, "test-key", now)
+	server.allowAnon = true
 
 	ownerClaims := OIDCClaims{
 		Iss:             issuer.URL,
@@ -292,7 +293,7 @@ func TestHandleAllocationRejectsCrossTenantOwnership(t *testing.T) {
 		t.Fatalf("decode allocation: %v", err)
 	}
 
-	// Cross-tenant get / cancel / complete must be rejected.
+	// Every allocation-by-ID route requires an authenticated owner.
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -302,7 +303,16 @@ func TestHandleAllocationRejectsCrossTenantOwnership(t *testing.T) {
 		{name: "get", method: http.MethodGet, path: "/v1/allocations/" + allocation.ID},
 		{name: "cancel", method: http.MethodPost, path: "/v1/allocations/" + allocation.ID + "/cancel"},
 		{name: "complete", method: http.MethodPost, path: "/v1/allocations/" + allocation.ID + "/complete", body: `{"state":"completed"}`},
+		{name: "register", method: http.MethodPost, path: "/v1/allocations/" + allocation.ID + "/register"},
+		{name: "claim", method: http.MethodPost, path: "/v1/allocations/" + allocation.ID + "/claim"},
 	} {
+		anonymousReq := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		anonymousRec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(anonymousRec, anonymousReq)
+		if anonymousRec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: expected 401 for anonymous access, got %d: %s", tc.name, anonymousRec.Code, anonymousRec.Body.String())
+		}
+
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		req.Header.Set("Authorization", "Bearer "+otherToken)
 		rec := httptest.NewRecorder()
@@ -453,9 +463,24 @@ func TestHandleAllocationsRejectsMissingExternalBackendSecret(t *testing.T) {
 	}
 }
 
+func allocationTestToken(t *testing.T, server *Server) string {
+	t.Helper()
+
+	now := time.Unix(2000, 0)
+	key := mustRSAKey(t)
+	issuer := configureSignedOIDC(t, server, key, "test-key", now)
+	return signedOIDCToken(t, key, "test-key", OIDCClaims{
+		Iss: issuer.URL,
+		Aud: "uecb-broker",
+		Sub: "repo:example/repo:ref:refs/heads/main",
+		Exp: now.Add(time.Hour).Unix(),
+	})
+}
+
 func TestHandleAllocationCompleteMarksAllocationCompleted(t *testing.T) {
 	service := newServiceWithConfig(nil)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 
 	allocation, err := service.Allocate(context.Background(), model.AllocationRequest{
 		Pool:       model.PoolFull,
@@ -466,6 +491,7 @@ func TestHandleAllocationCompleteMarksAllocationCompleted(t *testing.T) {
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/complete", bytes.NewBufferString(`{"state":"completed","reason":"job done"}`))
+	request.Header.Set("Authorization", "Bearer "+token)
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -485,8 +511,10 @@ func TestHandleAllocationCompleteMarksAllocationCompleted(t *testing.T) {
 func TestHandleAllocationCompleteReturnsNotFoundWhenAllocationMissing(t *testing.T) {
 	service := newServiceWithConfig(nil)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 
 	request := httptest.NewRequest(http.MethodPost, "/v1/allocations/missing-id/complete", bytes.NewBufferString(`{"state":"completed"}`))
+	request.Header.Set("Authorization", "Bearer "+token)
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -498,6 +526,7 @@ func TestHandleAllocationCompleteReturnsNotFoundWhenAllocationMissing(t *testing
 func TestHandleAllocationCompleteRejectsUnknownState(t *testing.T) {
 	service := newServiceWithConfig(nil)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 
 	allocation, err := service.Allocate(context.Background(), model.AllocationRequest{
 		Pool:       model.PoolFull,
@@ -508,6 +537,7 @@ func TestHandleAllocationCompleteRejectsUnknownState(t *testing.T) {
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/complete", bytes.NewBufferString(`{"state":"invalid-state"}`))
+	request.Header.Set("Authorization", "Bearer "+token)
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -519,6 +549,7 @@ func TestHandleAllocationCompleteRejectsUnknownState(t *testing.T) {
 func TestHandleAllocationRegisterAndClaim(t *testing.T) {
 	service := newServiceWithConfig(nil)
 	server := newTestServer(t, service)
+	token := allocationTestToken(t, server)
 
 	allocation, err := service.Allocate(context.Background(), model.AllocationRequest{
 		Pool:       model.PoolFull,
@@ -530,6 +561,7 @@ func TestHandleAllocationRegisterAndClaim(t *testing.T) {
 
 	// Register
 	regReq := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/register", nil)
+	regReq.Header.Set("Authorization", "Bearer "+token)
 	regRec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(regRec, regReq)
 
@@ -546,6 +578,7 @@ func TestHandleAllocationRegisterAndClaim(t *testing.T) {
 
 	// Claim
 	claimReq := httptest.NewRequest(http.MethodPost, "/v1/allocations/"+allocation.ID+"/claim", nil)
+	claimReq.Header.Set("Authorization", "Bearer "+token)
 	claimRec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(claimRec, claimReq)
 
