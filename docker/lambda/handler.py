@@ -1,6 +1,8 @@
+import base64
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -14,6 +16,98 @@ import boto3
 logger = logging.getLogger(__name__)
 dynamodb = boto3.resource("dynamodb")
 RUNNER_ENTRYPOINT = "/opt/uecb/runner-entrypoint.sh"
+
+# Fixed text only. Parser errors and the document itself can quote secret values
+# and field names, so neither may appear in a raised error or a log line.
+_GITHUB_APP_SECRET_ERROR = "GitHub App secret is invalid"
+_PEM_RE = re.compile(
+    r"-----BEGIN (?P<label>RSA PRIVATE KEY|PRIVATE KEY)-----\n"
+    r"(?P<body>[A-Za-z0-9+/=\n]+)\n"
+    r"-----END (?P=label)-----\Z"
+)
+# DER OID for rsaEncryption (1.2.840.113549.1.1.1), used to recognize a PKCS#8 key.
+_RSA_ENCRYPTION_OID = bytes((0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01))
+
+
+def _reject_github_app_secret():
+    logger.info(json.dumps({"event": "github_app_secret_rejected"}))
+    raise RuntimeError(_GITHUB_APP_SECRET_ERROR)
+
+
+def _github_app_credentials(secret_payload):
+    """Validate a GitHub App secret document before its fields are used.
+
+    Returns the app id, installation id, and private key. A missing or
+    malformed document fails with a fixed error. The document is dropped
+    before that error is raised so the traceback cannot carry it.
+    """
+    credentials = _validated_github_app_secret(secret_payload)
+    del secret_payload
+    if credentials is None:
+        _reject_github_app_secret()
+    return credentials
+
+
+def _validated_github_app_secret(secret_payload):
+    try:
+        parsed = json.loads(secret_payload)
+        if not isinstance(parsed, dict):
+            return None
+        return (
+            _numeric_id(parsed.get("app_id")),
+            _numeric_id(parsed.get("installation_id")),
+            _rsa_private_key_pem(parsed.get("private_key")),
+        )
+    except Exception:
+        # Any failure here can quote the document. Drop it and fail closed.
+        return None
+
+
+def _numeric_id(value):
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError
+    text = str(value) if isinstance(value, int) else value.strip()
+    if not text.isascii() or not text.isdecimal():
+        raise ValueError
+    number = int(text)
+    if number <= 0 or str(number) != text:
+        raise ValueError
+    return text
+
+
+def _der_contents(der):
+    if len(der) < 2 or der[0] != 0x30:
+        raise ValueError
+    length_octets = der[1]
+    if length_octets < 0x80:
+        start = 2
+        length = length_octets
+    else:
+        count = length_octets & 0x7F
+        if count == 0 or count > 3 or len(der) < 2 + count:
+            raise ValueError
+        start = 2 + count
+        length = int.from_bytes(der[2:start], "big")
+    if length < 1 or length != len(der) - start:
+        raise ValueError
+    return der[start:]
+
+
+def _rsa_private_key_pem(value):
+    if not isinstance(value, str):
+        raise ValueError
+    text = value.strip().replace("\r\n", "\n").replace("\r", "\n")
+    match = _PEM_RE.fullmatch(text)
+    if match is None:
+        raise ValueError
+    der = base64.b64decode("".join(match.group("body").split()), validate=True)
+    contents = _der_contents(der)
+    if match.group("label") == "RSA PRIVATE KEY":
+        if not contents.startswith(b"\x02\x01\x00"):
+            raise ValueError
+    elif _RSA_ENCRYPTION_OID not in contents:
+        raise ValueError
+    return text
 
 
 def _table():
