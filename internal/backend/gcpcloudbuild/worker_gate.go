@@ -53,7 +53,7 @@ type workerGate struct {
 func (g workerGate) claim(ctx context.Context, binding workerBinding, assertion string) error {
 	if g.client == nil || g.verifier == nil || g.claims == nil || g.now == nil ||
 		!objectID.MatchString(binding.BuildID) || !objectID.MatchString(binding.Hold.Attempt) ||
-		binding.WorkerSubject == "" || binding.WorkerIdentity != g.client.serviceAccount ||
+		binding.WorkerSubject != g.client.workerSubject || binding.WorkerIdentity != g.client.serviceAccount ||
 		len(assertion) == 0 || len(assertion) > 16384 {
 		return ErrUnverified
 	}
@@ -70,7 +70,7 @@ func (g workerGate) claim(ctx context.Context, binding workerBinding, assertion 
 	// Check the provider independently, even when attestation is valid.
 	build, err := g.client.workerStatus(ctx, binding.BuildID, binding.Hold.Attempt, binding.Hold.RequestSHA)
 	if err != nil || build.Project != g.client.project || build.Status != "WORKING" ||
-		build.ServiceAccount != "projects/"+g.client.project+"/serviceAccounts/"+binding.WorkerIdentity {
+		build.ServiceAccount != g.client.serviceAccountResource() {
 		return ErrUnverified
 	}
 	expires := now.Add(30 * time.Second)

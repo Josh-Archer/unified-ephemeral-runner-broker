@@ -31,23 +31,23 @@ type tokenSource interface {
 }
 
 type lifecycle struct {
-	project, location, image, serviceAccount string
-	tokens                                   tokenSource
-	client                                   *http.Client
+	project, location, image, serviceAccount, workerSubject string
+	tokens                                                  tokenSource
+	client                                                  *http.Client
 }
 
-func newLifecycle(project, location, image, serviceAccount string, tokens tokenSource, t http.RoundTripper) (*lifecycle, error) {
+func newLifecycle(project, location, image, serviceAccount, workerSubject string, tokens tokenSource, t http.RoundTripper) (*lifecycle, error) {
 	// Exact dedicated project service account; no fallback to the default identity.
 	suffix := "@" + project + ".iam.gserviceaccount.com"
 	local := strings.TrimSuffix(serviceAccount, suffix)
 	if !projectID.MatchString(project) || !regionID.MatchString(location) || !immutableImage.MatchString(image) ||
-		!strings.HasSuffix(serviceAccount, suffix) || !projectID.MatchString(local) || tokens == nil {
+		!strings.HasSuffix(serviceAccount, suffix) || !projectID.MatchString(local) || !numericSubject.MatchString(workerSubject) || tokens == nil {
 		return nil, ErrUnverified
 	}
 	if t == nil {
 		t = http.DefaultTransport
 	}
-	return &lifecycle{project, location, image, serviceAccount, tokens, &http.Client{
+	return &lifecycle{project, location, image, serviceAccount, workerSubject, tokens, &http.Client{
 		Transport: t, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
@@ -73,6 +73,13 @@ func (r buildRef) terminal() bool {
 func (c *lifecycle) base() string {
 	return "/v1/projects/" + c.project + "/locations/" + c.location + "/builds"
 }
+
+// Address the service account by immutable IAM ID; the email can be reused
+// after deletion, and is used only as an additional signed identity check.
+func (c *lifecycle) serviceAccountResource() string {
+	return "projects/" + c.project + "/serviceAccounts/" + c.workerSubject
+}
+
 func attemptTag(attempt string) string { return "uecb-" + attempt }
 
 func (c *lifecycle) exact(r buildRef, attempt string) bool {
@@ -154,7 +161,7 @@ func (c *lifecycle) submit(ctx context.Context, attempt string, shape Shape, pro
 	// key material or paid pool. The fixed image entrypoint is the pilot job.
 	body := map[string]any{
 		"steps":          []map[string]string{{"name": c.image}},
-		"serviceAccount": "projects/" + c.project + "/serviceAccounts/" + c.serviceAccount,
+		"serviceAccount": c.serviceAccountResource(),
 		"tags":           []string{attemptTag(attempt)},
 		"timeout":        seconds(shape.ExecutionTimeout), "queueTtl": seconds(shape.QueueTTL),
 		"options": map[string]any{"machineType": "E2_STANDARD_2", "logging": "NONE", "diskSizeGb": strconv.Itoa(shape.DiskGiB)},
