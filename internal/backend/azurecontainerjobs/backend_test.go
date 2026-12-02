@@ -46,7 +46,7 @@ func testBackend(t *testing.T, handler func(string, settings, *http.Request) (in
 	secret := fixtureSecrets{
 		"tenant_id": id, "client_id": id, "subscription_id": id,
 		"resource_group": "ci", "job_name": "ci-runner", "federated_token_file": "/var/run/secrets/azure/tokens/azure-identity-token",
-		"runner_image": "ghcr.io/josh-archer/uecb-azure-container-apps-job@sha256:" + strings.Repeat("a", 64), "trusted_repositories": "Josh-Archer/home",
+		"runner_image": "ghcr.io/josh-archer/uecb-azure-container-apps-job@sha256:" + strings.Repeat("a", 64), "trusted_repositories": "example-org/runner-tests",
 	}
 	s, err := parseSettings(secret)
 	if err != nil {
@@ -91,7 +91,7 @@ func testBackend(t *testing.T, handler func(string, settings, *http.Request) (in
 		}
 		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	status := model.AllocationStatus{ID: "abc123", Pool: model.PoolLite, Repository: "Josh-Archer/home", RequestedLabels: []string{"linux", "ci"}}
+	status := model.AllocationStatus{ID: "abc123", Pool: model.PoolLite, Repository: "example-org/runner-tests", RequestedLabels: []string{"linux", "ci"}}
 	return b, g, status, s
 }
 
