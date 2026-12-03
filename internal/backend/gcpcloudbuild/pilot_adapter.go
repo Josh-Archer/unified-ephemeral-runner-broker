@@ -35,6 +35,15 @@ func (a *pilotAdapter) startFixed(ctx context.Context, attempt string, shape Sha
 		!a.now().Before(window.ProofExpiry) {
 		return buildRef{}, ErrUnverified
 	}
+	// Verify provider-side payer binding before any durable claim or create.
+	if err := a.client.verifyBillingBinding(ctx, proof.BillingAccount); err != nil {
+		return buildRef{}, ErrUnverified
+	}
+	// Payer readback can take time; do not start with a window that expired
+	// while waiting. submit also rechecks the shared accounting proof.
+	if !a.now().Before(window.ProofExpiry) {
+		return buildRef{}, ErrUnverified
+	}
 	ref, err := a.client.submit(ctx, attempt, shape, proof, a.now, bindCreateLedger(a.ledger, window))
 	if err == nil {
 		return ref, nil
