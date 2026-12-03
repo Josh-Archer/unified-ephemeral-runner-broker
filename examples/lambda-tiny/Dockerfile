@@ -1,5 +1,5 @@
-# Separate Tiny image, based on the signed, JIT-only Lambda runtime.
-FROM ghcr.io/josh-archer/unified-ephemeral-runner-broker/lambda:v0.3.8@sha256:d99a3bc49c71fbe51034de94543dd5136bcb75be74377ed12753eb222926a8c6
+# Test-only Dockerfile fragment. Append to the reviewed in-tree
+# Dockerfile.lambda; do not pull the access-controlled release image.
 ARG TARGETARCH=amd64
 RUN test "${TARGETARCH}" = "amd64" \
     && mkdir -p /opt/uecb/immutable-runner \

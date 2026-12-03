@@ -4,8 +4,9 @@ Source and a disposable, no-push image build only. Nothing here enables an
 AWS function, changes the current Lambda runner, or publishes a runner image.
 It is not a CodeBuild runtime.
 
-The example derives from the attested v0.3.8 Lambda runtime digest and installs
-the SHA-256-pinned Linux x64 Actions runner at image build time. The dedicated
+The PR check assembles the in-tree Lambda runtime and Tiny fragment from the
+reviewed checkout, without reading any access-controlled registry package. It
+installs the SHA-256-pinned Linux x64 Actions runner at image build time. The dedicated
 bootstrap stages only the writable runner components in invocation-local
 scratch and requires JIT input. It never falls back to downloading a runtime
 or to PAT registration. The original handler, image, and release matrix are
