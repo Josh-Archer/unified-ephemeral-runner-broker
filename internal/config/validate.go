@@ -54,6 +54,9 @@ func validateAll(cfg model.BrokerConfig) error {
 	if err := validateWebhooks(cfg.Broker.Webhooks); err != nil {
 		return err
 	}
+	if err := validateAPIWorkflowAdmission(cfg); err != nil {
+		return err
+	}
 	if err := validateWebhookLabels(cfg); err != nil {
 		return err
 	}

@@ -616,11 +616,22 @@ type FairShareConfig struct {
 	Quotas map[string]int `yaml:"quotas,omitempty" json:"quotas,omitempty"`
 }
 
+// APIWorkflowAdmissionConfig makes a pool cold and available only to an
+// exact signed GitHub Actions workflow_dispatch first attempt on main.
+type APIWorkflowAdmissionConfig struct {
+	Repository  string    `yaml:"repository" json:"repository"`
+	Actor       string    `yaml:"actor" json:"actor"`
+	WorkflowRef string    `yaml:"workflowRef" json:"workflowRef"`
+	SHA         string    `yaml:"sha" json:"sha"`
+	ExpiresAt   time.Time `yaml:"expiresAt" json:"expiresAt"`
+}
+
 type PoolConfig struct {
-	Name      PoolName        `yaml:"name" json:"name"`
-	Labels    []string        `yaml:"labels" json:"labels"`
-	Scheduler string          `yaml:"scheduler" json:"scheduler"`
-	FairShare FairShareConfig `yaml:"fairShare,omitempty" json:"fairShare,omitempty"`
+	APIWorkflowAdmission *APIWorkflowAdmissionConfig `yaml:"apiWorkflowAdmission,omitempty" json:"apiWorkflowAdmission,omitempty"`
+	Name                 PoolName                    `yaml:"name" json:"name"`
+	Labels               []string                    `yaml:"labels" json:"labels"`
+	Scheduler            string                      `yaml:"scheduler" json:"scheduler"`
+	FairShare            FairShareConfig             `yaml:"fairShare,omitempty" json:"fairShare,omitempty"`
 	// WebhookLabels opts the pool into workflow_job webhook-driven allocation.
 	// A queued job whose runs-on labels are all contained in this set (and that
 	// names at least one label besides self-hosted) is allocated from this pool;

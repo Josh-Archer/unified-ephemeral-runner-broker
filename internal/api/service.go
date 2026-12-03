@@ -731,6 +731,12 @@ func (s *Service) createRestartOrphanHolds(pool model.PoolConfig, backendName mo
 }
 
 func (s *Service) Allocate(ctx context.Context, request model.AllocationRequest) (model.AllocationStatus, error) {
+	// Fast rejection before entering allocation or enqueueing.
+	if pool, err := s.resolvePool(request.Pool); err == nil {
+		if err := authorizeAPIWorkflowAdmission(ctx, pool, s.now()); err != nil {
+			return model.AllocationStatus{}, err
+		}
+	}
 	status, err := s.allocateNow(ctx, request, model.AllocationStatus{})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (s.initErr != nil && errors.Is(err, s.initErr)) {
@@ -798,6 +804,10 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		return model.AllocationStatus{}, err
 	}
 	resultPool = pool.Name
+	// Recheck at the allocator boundary, including persisted pre-policy demand.
+	if err := authorizeAPIWorkflowAdmission(ctx, pool, s.now()); err != nil {
+		return model.AllocationStatus{}, err
+	}
 	// Size is a per-job request. Resolve it before the ARC snapshot so a class
 	// that excludes ARC is treated as a pool that has no ARC lane.
 	request, err = applySizeClass(s.cfg.Broker.SizeClasses, request)
@@ -1192,6 +1202,11 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 			return allocation, nil
 		}
 
+		if err := authorizeAPIWorkflowAdmission(ctx, pool, s.now()); err != nil {
+			s.release(ctx, pool, selected, allocation)
+			s.markState(allocation.ID, model.StateFailed, s.now(), err.Error())
+			return model.AllocationStatus{}, err
+		}
 		launchStarted := s.now()
 		provisionCtx, provisionSpan := startSpan(ctx, spanBackendProvision,
 			spanAttrPool(string(pool.Name)),
@@ -1416,6 +1431,9 @@ func (s *Service) saveReservedAllocation(allocation model.AllocationStatus, pool
 }
 
 func (s *Service) queueAllocation(ctx context.Context, request model.AllocationRequest, pool model.PoolName, selected model.BackendName, cause error, existing model.AllocationStatus) (model.AllocationStatus, bool) {
+	if configured, err := s.resolvePool(pool); err == nil && configured.APIWorkflowAdmission != nil {
+		return model.AllocationStatus{}, false
+	}
 	capacityWait := workflowCapacityError(request, cause)
 	if !s.queueEnabled() || (!queueableError(cause) && !capacityWait) {
 		return model.AllocationStatus{}, false
