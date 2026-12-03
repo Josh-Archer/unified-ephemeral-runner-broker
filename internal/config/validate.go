@@ -66,6 +66,9 @@ func validateAll(cfg model.BrokerConfig) error {
 	if err := validateBackendBudgets(cfg); err != nil {
 		return err
 	}
+	if err := validateRollingDayStartGroups(cfg); err != nil {
+		return err
+	}
 	for _, pool := range cfg.Pools {
 		if pool.Backends[model.BackendAzureContainerAppsJobs].Enabled {
 			return fmt.Errorf("pool %s backend %s: activation requires a verified subscription-wide Consumption free-tier ledger that reserves vCPU and GiB seconds before start", pool.Name, model.BackendAzureContainerAppsJobs)
@@ -100,6 +103,53 @@ func validateAll(cfg model.BrokerConfig) error {
 	}
 	if err := validateHostedOverflow(cfg); err != nil {
 		return err
+	}
+	return nil
+}
+
+var rollingDayStartGroupName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func validateRollingDayStartGroups(cfg model.BrokerConfig) error {
+	for _, pool := range cfg.Pools {
+		var group string
+		var limit int
+		for name, target := range pool.Backends {
+			rate := target.RateLimit
+			if rate.RollingDayStartGroup == "" {
+				continue
+			}
+			prefix := fmt.Sprintf("pools[%s].backends[%s].rateLimit.rollingDayStartGroup", pool.Name, name)
+			if !rollingDayStartGroupName.MatchString(rate.RollingDayStartGroup) {
+				return fmt.Errorf("%s must be a lowercase DNS label", prefix)
+			}
+			if rate.RollingDayStarts <= 0 {
+				return fmt.Errorf("%s requires positive rollingDayStarts", prefix)
+			}
+			if target.Driver != "" || !model.IsServerlessBackend(name) || target.WarmMin != 0 || target.WarmMax != 0 || target.WarmSchedule != nil {
+				return fmt.Errorf("%s requires a cold-only cloud jobs or functions backend", prefix)
+			}
+			if normalizeStringDefault(cfg.Broker.StateStore.Type, "memory") != "file" {
+				return fmt.Errorf("%s requires broker.stateStore.type=file", prefix)
+			}
+			if group != "" && (group != rate.RollingDayStartGroup || limit != rate.RollingDayStarts) {
+				return fmt.Errorf("%s must use one group and the same rollingDayStarts for all members", prefix)
+			}
+			group, limit = rate.RollingDayStartGroup, rate.RollingDayStarts
+		}
+		if group == "" {
+			continue
+		}
+		if pool.HostedOverflow != nil && pool.HostedOverflow.Enabled {
+			return fmt.Errorf("pools[%s] cannot combine a shared rolling launch cap with hostedOverflow", pool.Name)
+		}
+		for name, target := range pool.Backends {
+			if !target.Enabled || model.IsKubernetesFamily(name, target) || name == model.BackendDesktop {
+				continue
+			}
+			if target.RateLimit.RollingDayStartGroup != group {
+				return fmt.Errorf("pools[%s].backends[%s] must join shared rolling launch group %q or be disabled", pool.Name, name, group)
+			}
+		}
 	}
 	return nil
 }

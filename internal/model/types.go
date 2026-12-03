@@ -403,11 +403,14 @@ type CircuitBreakerConfig struct {
 type RateLimitConfig struct {
 	// RollingDayStarts counts attempted cold launches across the prior 24 hours.
 	// Zero disables this cap. A positive value requires durable admission.
-	RollingDayStarts int           `yaml:"rollingDayStarts,omitempty" json:"rollingDayStarts,omitempty"`
-	Enabled          bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Permits          int           `yaml:"permits,omitempty" json:"permits,omitempty"`
-	Interval         time.Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
-	Burst            int           `yaml:"burst,omitempty" json:"burst,omitempty"`
+	RollingDayStarts int `yaml:"rollingDayStarts,omitempty" json:"rollingDayStarts,omitempty"`
+	// RollingDayStartGroup shares this cold-launch limit with other cloud
+	// backends declaring the same group and limit in this pool.
+	RollingDayStartGroup string        `yaml:"rollingDayStartGroup,omitempty" json:"rollingDayStartGroup,omitempty"`
+	Enabled              bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Permits              int           `yaml:"permits,omitempty" json:"permits,omitempty"`
+	Interval             time.Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
+	Burst                int           `yaml:"burst,omitempty" json:"burst,omitempty"`
 }
 
 // BudgetConfig is an optional per-backend allocation budget guardrail.
