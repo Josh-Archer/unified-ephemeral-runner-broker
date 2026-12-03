@@ -159,12 +159,13 @@ func main() {
 
 	if webhookPoolsConfigured(cfg) {
 		server.SetGitHubWebhook(api.GitHubWebhookOptions{
-			WorkflowRun:   githubClient.GetWorkflowRun,
-			WorkflowJobs:  githubClient,
-			RejectForks:   cfg.GitHub.Scope.IsPerRepository() && !cfg.Broker.GitHubWebhook.AllowForkPullRequests,
-			AllowedActors: cfg.Broker.GitHubWebhook.AllowedActors,
-			Secret:        api.GitHubWebhookSecretFunc(cfg.Broker.GitHubWebhook, secretReader.ReadSecret),
-			Inbox:         store.AsWebhookInbox(service.Store()),
+			WorkflowRun:    githubClient.GetWorkflowRun,
+			WorkflowBranch: githubClient.GetWorkflowBranch,
+			WorkflowJobs:   githubClient,
+			RejectForks:    cfg.GitHub.Scope.IsPerRepository() && !cfg.Broker.GitHubWebhook.AllowForkPullRequests,
+			AllowedActors:  cfg.Broker.GitHubWebhook.AllowedActors,
+			Secret:         api.GitHubWebhookSecretFunc(cfg.Broker.GitHubWebhook, secretReader.ReadSecret),
+			Inbox:          store.AsWebhookInbox(service.Store()),
 			IsLeader: func(ctx context.Context) (bool, error) {
 				if !useLeaderElection {
 					return true, nil

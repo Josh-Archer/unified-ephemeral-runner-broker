@@ -798,6 +798,9 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		return model.AllocationStatus{}, err
 	}
 	resultPool = pool.Name
+	if pool.WebhookWorkflowTrust != nil && !trustedWorkflowJobFromContext(ctx, pool.Name, request) {
+		return model.AllocationStatus{}, errors.New("pool requires an admitted trusted webhook job")
+	}
 	// Size is a per-job request. Resolve it before the ARC snapshot so a class
 	// that excludes ARC is treated as a pool that has no ARC lane.
 	request, err = applySizeClass(s.cfg.Broker.SizeClasses, request)
@@ -1416,6 +1419,13 @@ func (s *Service) saveReservedAllocation(allocation model.AllocationStatus, pool
 }
 
 func (s *Service) queueAllocation(ctx context.Context, request model.AllocationRequest, pool model.PoolName, selected model.BackendName, cause error, existing model.AllocationStatus) (model.AllocationStatus, bool) {
+	if pool == "" {
+		pool = request.Pool
+	}
+	if configured, err := s.resolvePool(pool); err == nil && configured.WebhookWorkflowTrust != nil {
+		// The GitHub reconciler must re-read job/run/branch before a retry.
+		return model.AllocationStatus{}, false
+	}
 	capacityWait := workflowCapacityError(request, cause)
 	if !s.queueEnabled() || (!queueableError(cause) && !capacityWait) {
 		return model.AllocationStatus{}, false
@@ -1428,9 +1438,6 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 	timeout := request.JobTimeout
 	if timeout <= 0 {
 		timeout = s.cfg.Broker.DefaultJobTimeout
-	}
-	if pool == "" {
-		pool = request.Pool
 	}
 	status := existing
 	if status.ID == "" {

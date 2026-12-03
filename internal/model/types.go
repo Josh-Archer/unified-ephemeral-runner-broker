@@ -631,6 +631,9 @@ type PoolConfig struct {
 	// serves every repository the GitHub scope accepts. Use it under owner
 	// scope to keep privileged pools to the repositories they were built for.
 	WebhookRepositories []string `yaml:"webhookRepositories,omitempty" json:"webhookRepositories,omitempty"`
+	// WebhookWorkflowTrust makes this an exact metadata-gated webhook-only
+	// launch pool. Nil leaves legacy webhook routing and API callers unchanged.
+	WebhookWorkflowTrust *WebhookWorkflowTrust `yaml:"webhookWorkflowTrust,omitempty" json:"webhookWorkflowTrust,omitempty"`
 	// ScaleSet registers this pool as one Runner Scale Set. Name is the
 	// runs-on label. ID is the scale set id from the admin API. Both are
 	// required together. The listener ignores the pool until
@@ -642,6 +645,22 @@ type PoolConfig struct {
 	// the pool is backed up, by flipping a repository Actions variable that
 	// the workflows read in runs-on.
 	HostedOverflow *HostedOverflowConfig `yaml:"hostedOverflow,omitempty" json:"hostedOverflow,omitempty"`
+}
+
+// WebhookWorkflowTrust is a cold-launch policy, not a GitHub runner
+// assignment policy. Shared static runner labels do not bind job execution.
+type WebhookWorkflowTrust struct {
+	Rules []WebhookWorkflowRule `yaml:"rules" json:"rules"`
+}
+
+// WebhookWorkflowRule identifies a job from an exact owner repository and
+// workflow. Only first attempts by the repository owner at current protected
+// main are admitted, and the allowed event must be push or workflow_dispatch.
+type WebhookWorkflowRule struct {
+	Repository string `yaml:"repository" json:"repository"`
+	Path       string `yaml:"path" json:"path"`
+	Job        string `yaml:"job" json:"job"`
+	Event      string `yaml:"event" json:"event"`
 }
 
 // HostedOverflowBudgetBackend is the tier-routing key that hostedOverflow
