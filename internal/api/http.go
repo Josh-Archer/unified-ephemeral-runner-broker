@@ -342,6 +342,10 @@ func (s *Server) writeOwnershipError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) writeAllocationError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errAPIWorkflowAdmissionDenied) {
+		s.writeError(w, http.StatusForbidden, errAPIWorkflowAdmissionDenied)
+		return
+	}
 	var allocErr *AllocationError
 	if errors.As(err, &allocErr) {
 		s.writeJSON(w, http.StatusBadRequest, allocErr)

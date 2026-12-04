@@ -56,6 +56,10 @@ type OIDCClaims struct {
 	WorkflowRef     string      `json:"workflow_ref,omitempty"`
 	JobWorkflowRef  string      `json:"job_workflow_ref,omitempty"`
 	Actor           string      `json:"actor,omitempty"`
+	Ref             string      `json:"ref,omitempty"`
+	SHA             string      `json:"sha,omitempty"`
+	EventName       string      `json:"event_name,omitempty"`
+	RunAttempt      string      `json:"run_attempt,omitempty"`
 }
 
 // EffectiveRepository returns the repository claim, or derives owner/repo from sub.
@@ -223,7 +227,8 @@ func decodeOIDCClaims(payload []byte) (OIDCClaims, error) {
 		"exp": &claims.Exp, "nbf": &claims.Nbf, "iat": &claims.Iat, "jti": &claims.Jti,
 		"repository": &claims.Repository, "repository_owner": &claims.RepositoryOwner,
 		"workflow_ref": &claims.WorkflowRef, "job_workflow_ref": &claims.JobWorkflowRef,
-		"actor": &claims.Actor,
+		"actor": &claims.Actor, "ref": &claims.Ref, "sha": &claims.SHA,
+		"event_name": &claims.EventName, "run_attempt": &claims.RunAttempt,
 	}
 	seen := make(map[string]struct{})
 	for decoder.More() {
