@@ -175,9 +175,8 @@ config:
         successRate: 1
         latency: 1
         capacityErrors: 1
-    # Automatic allocations prefer ARC. A full ARC pool gets a short grace
-    # period before configured non-ARC backends are considered (cloud backends
-    # first, followed by any other configured backend).
+    # Overflow pools prefer ARC. A full ARC lane gets a short grace
+    # period before the broker tries other local backends, then cloud.
     arcFirst:
       saturationWait: 2s
       pollInterval: 100ms
@@ -251,6 +250,9 @@ config:
             - region:local
           template: arc-full
     - name: lite
+      # Allowed modes are overflow (default), round-robin, and percentage.
+      # For percentage, set each backend's weight, e.g. ARC 3 and CodeBuild 1.
+      routingMode: overflow
       labels:
         - self-hosted
         - linux

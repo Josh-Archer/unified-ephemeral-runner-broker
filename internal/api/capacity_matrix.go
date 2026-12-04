@@ -15,9 +15,10 @@ import (
 
 // BackendCapacitySummary captures the real-time capacity and admission state of a backend.
 type BackendCapacitySummary struct {
-	AvailableSlots    int `json:"available_slots"`
-	ActiveAllocations int `json:"active_allocations"`
-	MaxConcurrency    int `json:"max_concurrency"`
+	RoutingMode       model.RoutingMode `json:"routing_mode"`
+	AvailableSlots    int               `json:"available_slots"`
+	ActiveAllocations int               `json:"active_allocations"`
+	MaxConcurrency    int               `json:"max_concurrency"`
 	// Status is one of "available", "exhausted", "rate-limited",
 	// "circuit-open", "quarantined", "tier-blocked", "budget-exceeded",
 	// "disabled", "unhealthy", or a live-capacity reason such as
@@ -73,16 +74,12 @@ func (s *Service) BuildCapacitySnapshot(pool model.PoolConfig, request model.All
 	}
 	snapshot := make(map[string]BackendCapacitySummary, len(pool.Backends))
 
-	sched := s.scheds.ForPool(pool)
 	now := s.now()
 	registrationEligible := s.filterRegistrationPenalized(pool, request)
 
 	for name, backendCfg := range pool.Backends {
 		nameStr := string(name)
-		active := 0
-		if sched != nil {
-			active = sched.Active(pool.Name, name)
-		}
+		active := s.backendActiveCount(pool, name)
 		maxRunners := backendCfg.MaxRunners
 		avail := maxRunners - active
 		if avail < 0 {
@@ -229,6 +226,7 @@ func (s *Service) BuildCapacitySnapshot(pool model.PoolConfig, request model.All
 		}
 
 		snapshot[nameStr] = BackendCapacitySummary{
+			RoutingMode:       pool.EffectiveRoutingMode(),
 			AvailableSlots:    avail,
 			ActiveAllocations: active,
 			MaxConcurrency:    maxRunners,
