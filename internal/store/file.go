@@ -96,7 +96,7 @@ func (f *File) Save(status model.AllocationStatus) error {
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status
+	f.allocations[status.ID] = status.Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev
@@ -127,7 +127,7 @@ func (f *File) Get(id string) (model.AllocationStatus, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	status, ok := f.allocations[id]
-	return status, ok
+	return status.Clone(), ok
 }
 
 func (f *File) List() []model.AllocationStatus {
@@ -136,7 +136,7 @@ func (f *File) List() []model.AllocationStatus {
 
 	result := make([]model.AllocationStatus, 0, len(f.allocations))
 	for _, status := range f.allocations {
-		result = append(result, status)
+		result = append(result, status.Clone())
 	}
 	return result
 }
@@ -183,11 +183,11 @@ func (f *File) UpdateAllocation(id string, update func(*model.AllocationStatus) 
 	if !ok {
 		return model.AllocationStatus{}, false, nil
 	}
-	status := current
+	status := current.Clone()
 	if !update(&status) {
-		return current, false, nil
+		return current.Clone(), false, nil
 	}
-	f.allocations[id] = status
+	f.allocations[id] = status.Clone()
 
 	if err := f.persistAllocationLocked(id); err != nil {
 		f.allocations[id] = current
@@ -210,7 +210,7 @@ func (f *File) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status
+	f.allocations[status.ID] = status.Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev

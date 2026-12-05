@@ -803,6 +803,30 @@ type AllocationStatus struct {
 	Request    *AllocationRequest `json:"request,omitempty"`
 }
 
+// Clone returns a copy that shares no mutable map or slice with s. Stores hand
+// out clones so a sweeper reading Metadata (for example in a backend Cleanup)
+// never races a writer updating the same allocation.
+func (s AllocationStatus) Clone() AllocationStatus {
+	if s.Metadata != nil {
+		metadata := make(map[string]string, len(s.Metadata))
+		for key, value := range s.Metadata {
+			metadata[key] = value
+		}
+		s.Metadata = metadata
+	}
+	if s.RequestedLabels != nil {
+		s.RequestedLabels = append([]string(nil), s.RequestedLabels...)
+	}
+	if s.Request != nil {
+		request := *s.Request
+		if request.Labels != nil {
+			request.Labels = append([]string(nil), request.Labels...)
+		}
+		s.Request = &request
+	}
+	return s
+}
+
 func (s AllocationStatus) IsRegistered() bool {
 	return s.RegisteredAt != nil && !s.RegisteredAt.IsZero()
 }

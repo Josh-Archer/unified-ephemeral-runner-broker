@@ -680,9 +680,7 @@ func (s *Service) createRestartOrphanHolds(pool model.PoolConfig, backendName mo
 			existing.ExpiresAt = now.Add(timeout)
 			existing.Error = "restart orphan capacity hold refreshed"
 			existing.State = model.StateReserved
-			if existing.Metadata == nil {
-				existing.Metadata = map[string]string{}
-			}
+			copyAllocationMetadata(&existing)
 			existing.Metadata[restartOrphanHoldMetadataKey] = restartOrphanHoldMetadataVal
 			_ = s.store.Save(existing)
 			created++
@@ -1516,9 +1514,7 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 	requestCopy := request
 	requestCopy.JobTimeout = timeout
 	status.Request = &requestCopy
-	if status.Metadata == nil {
-		status.Metadata = map[string]string{}
-	}
+	copyAllocationMetadata(&status)
 	status.Metadata["queue_reason"] = queueReason(cause)
 	if claims, ok := principalFromContext(ctx); ok {
 		applyPrincipal(&status, claims)

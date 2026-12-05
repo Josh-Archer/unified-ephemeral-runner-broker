@@ -36,7 +36,7 @@ func NewMemory() *Memory {
 func (m *Memory) Save(status model.AllocationStatus) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.allocations[status.ID] = status
+	m.allocations[status.ID] = status.Clone()
 	return nil
 }
 
@@ -51,7 +51,7 @@ func (m *Memory) Get(id string) (model.AllocationStatus, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	status, ok := m.allocations[id]
-	return status, ok
+	return status.Clone(), ok
 }
 
 func (m *Memory) List() []model.AllocationStatus {
@@ -60,7 +60,7 @@ func (m *Memory) List() []model.AllocationStatus {
 
 	result := make([]model.AllocationStatus, 0, len(m.allocations))
 	for _, status := range m.allocations {
-		result = append(result, status)
+		result = append(result, status.Clone())
 	}
 	return result
 }
@@ -107,11 +107,11 @@ func (m *Memory) UpdateAllocation(id string, update func(*model.AllocationStatus
 	if !ok {
 		return model.AllocationStatus{}, false, nil
 	}
-	status := current
+	status := current.Clone()
 	if !update(&status) {
-		return current, false, nil
+		return current.Clone(), false, nil
 	}
-	m.allocations[id] = status
+	m.allocations[id] = status.Clone()
 	return status, true, nil
 }
 
@@ -125,7 +125,7 @@ func (m *Memory) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners i
 	if err := capacityAllowedGroup(m.allocations, status, maxRunners, tenantQuota, backendLimit, groupMembers, groupCap); err != nil {
 		return err
 	}
-	m.allocations[status.ID] = status
+	m.allocations[status.ID] = status.Clone()
 	return nil
 }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/config"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -560,4 +563,64 @@ func TestLiveRunnersReportsRunnerRunning(t *testing.T) {
 	if len(got) != 2 || !got["alloc-1"] || got["alloc-2"] {
 		t.Fatalf("RunnerRunning = %+v", got)
 	}
+}
+
+type lockedAPI struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (a *lockedAPI) Namespace() string { return "arc-systems" }
+
+func (a *lockedAPI) Do(context.Context, string, string, any) (int, []byte, error) {
+	a.mu.Lock()
+	a.n++
+	a.mu.Unlock()
+	return http.StatusOK, []byte(`{}`), nil
+}
+
+type lockedRegistrar struct{ fakeRegistrar }
+
+func (r *lockedRegistrar) DeleteRunner(context.Context, model.GitHubScope, int64) error { return nil }
+
+// uecb#293: v0.3.11 panicked with "concurrent map read and map write" in
+// Cleanup, reached from SweepExpired, because the status it reads came from the
+// allocation store while register/claim/queue paths updated the same record.
+// Run with -race.
+func TestCleanupRacesSafelyWithAllocationUpdates(t *testing.T) {
+	allocations := store.NewMemory()
+	const id = "alloc-race"
+	if err := allocations.Save(model.AllocationStatus{
+		ID: id, Pool: model.PoolFull, Repository: "example-owner/questkit", State: model.StateReady,
+		Metadata: map[string]string{"namespace": "arc-runners", metadataRunnerID: "7"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := New(newConfig(t), &lockedAPI{}, &lockedRegistrar{})
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				switch w % 2 {
+				case 0: // sweeper
+					for _, status := range allocations.List() {
+						if err := b.Cleanup(context.Background(), status); err != nil {
+							t.Errorf("Cleanup: %v", err)
+							return
+						}
+					}
+				default: // register / claim / queue writers
+					_, _, _ = allocations.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+						current.Metadata["registered_via"] = "runner-running"
+						current.Metadata["execution_job_id"] = strconv.Itoa(i)
+						return true
+					})
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
 }
