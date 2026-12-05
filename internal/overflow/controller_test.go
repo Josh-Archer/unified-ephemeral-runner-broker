@@ -343,3 +343,25 @@ func TestSelfHostedOnlyRetriesFailedRestoreWithoutVisibility(t *testing.T) {
 		t.Fatalf("restore failed: %+v", gh)
 	}
 }
+
+func TestFleetCapRestoresHostedVariablesWhileBackedUp(t *testing.T) {
+	cfg := testConfig(true)
+	cfg.Broker.MaxConcurrentRunners = 16
+	gh := &fakeGitHub{vars: map[string]string{
+		"o/public-repo/UECB_SHARED_RUNS_ON":  "ubuntu-latest",
+		"o/private-repo/UECB_SHARED_RUNS_ON": "ubuntu-latest",
+	}}
+	allocs := fakeAllocs{waitingAllocation("shared", model.StatePending, t0.Add(-3*time.Minute))}
+	controller := New(cfg, gh, &allocs, nil)
+	if err := controller.Reconcile(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range cfg.Pools[0].HostedOverflow.Repositories {
+		if got := value(gh, repo); got != "uecb-shared" {
+			t.Errorf("%s: runs-on = %q, want uecb-shared", repo, got)
+		}
+	}
+	if gh.visCalls != 0 {
+		t.Errorf("made %d unnecessary visibility calls", gh.visCalls)
+	}
+}

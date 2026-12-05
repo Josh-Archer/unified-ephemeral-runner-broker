@@ -120,13 +120,28 @@ func (m *Memory) SaveIfCapacity(status model.AllocationStatus, maxRunners int, t
 }
 
 func (m *Memory) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int, groupMembers []model.BackendName, groupCap int) error {
+	return m.SaveWithCapacityLimits(status, CapacityLimits{
+		PoolBackend: maxRunners, Tenant: tenantQuota, Backend: backendLimit, Group: groupCap, GroupMembers: groupMembers,
+	})
+}
+
+func (m *Memory) SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := capacityAllowedGroup(m.allocations, status, maxRunners, tenantQuota, backendLimit, groupMembers, groupCap); err != nil {
+	if limits.Fleet > 0 && countFleetActive(m.allocations, status.ID) >= limits.Fleet {
+		return ErrNoCapacity
+	}
+	if err := capacityAllowedGroup(m.allocations, status, limits.PoolBackend, limits.Tenant, limits.Backend, limits.GroupMembers, limits.Group); err != nil {
 		return err
 	}
 	m.allocations[status.ID] = status.Clone()
 	return nil
+}
+
+func (m *Memory) CountFleetActive() (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return countFleetActive(m.allocations, ""), nil
 }
 
 func (m *Memory) CountActive(pool model.PoolName, backend model.BackendName) int {

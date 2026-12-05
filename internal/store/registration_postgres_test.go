@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-func TestPostgresAllocationRegistrationPersists(t *testing.T) {
+func postgresTestStores(t *testing.T) (*Postgres, *Postgres) {
+	t.Helper()
 	dsn := os.Getenv("UECB_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("UECB_TEST_POSTGRES_DSN is not set")
@@ -23,7 +24,7 @@ func TestPostgresAllocationRegistrationPersists(t *testing.T) {
 	}
 	admin := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { _ = admin.Close() })
-	schema := fmt.Sprintf("allocation_registration_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("allocation_test_%d", time.Now().UnixNano())
 	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +42,12 @@ func TestPostgresAllocationRegistrationPersists(t *testing.T) {
 	}
 	second := &Postgres{db: stdlib.OpenDB(*cfg)}
 	t.Cleanup(func() { _ = second.Close() })
+
+	return first, second
+}
+
+func TestPostgresAllocationRegistrationPersists(t *testing.T) {
+	first, second := postgresTestStores(t)
 
 	readyAt := time.Now().UTC().Truncate(time.Second)
 	legacy := model.AllocationStatus{

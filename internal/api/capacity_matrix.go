@@ -77,6 +77,13 @@ func (s *Service) BuildCapacitySnapshot(pool model.PoolConfig, request model.All
 	now := s.now()
 	registrationEligible := s.filterRegistrationPenalized(pool, request)
 
+	fleetLimit := s.cfg.Broker.MaxConcurrentRunners
+	var fleetActive int
+	var fleetErr error
+	if fleetLimit > 0 && s.store != nil {
+		fleetActive, fleetErr = s.store.CountFleetActive()
+	}
+
 	for name, backendCfg := range pool.Backends {
 		nameStr := string(name)
 		active := s.backendActiveCount(pool, name)
@@ -215,6 +222,21 @@ func (s *Service) BuildCapacitySnapshot(pool model.PoolConfig, request model.All
 						}
 					}
 				}
+			}
+		}
+
+		if status == "available" && fleetLimit > 0 {
+			room := max(0, fleetLimit-fleetActive)
+			if fleetErr != nil {
+				status = "exhausted"
+				reason = "fleet capacity unavailable"
+				avail = 0
+			} else if room == 0 {
+				status = "exhausted"
+				reason = fmt.Sprintf("maxConcurrentRunners(%d/%d)", fleetActive, fleetLimit)
+				avail = 0
+			} else {
+				avail = min(avail, room)
 			}
 		}
 

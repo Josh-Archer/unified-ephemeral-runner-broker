@@ -246,13 +246,34 @@ func (p *Postgres) SaveIfCapacity(status model.AllocationStatus, maxRunners int,
 }
 
 func (p *Postgres) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int, groupMembers []model.BackendName, groupCap int) error {
-	tx, err := p.db.Begin()
+	return p.SaveWithCapacityLimits(status, CapacityLimits{
+		PoolBackend: maxRunners, Tenant: tenantQuota, Backend: backendLimit, Group: groupCap, GroupMembers: groupMembers,
+	})
+}
+
+func (p *Postgres) SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error {
+	tx, err := p.db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if maxRunners > 0 {
+	if limits.Fleet > 0 {
+		// Serialize capped admissions across replicas. At READ COMMITTED the
+		// count observes the preceding reservation after this lock is acquired.
+		if _, err := tx.Exec("SELECT pg_advisory_xact_lock(1976566594, 1)"); err != nil {
+			return fmt.Errorf("lock fleet capacity: %w", err)
+		}
+		var active int
+		if err := tx.QueryRow(fleetActiveSQL, status.ID).Scan(&active); err != nil {
+			return fmt.Errorf("count fleet allocations: %w", err)
+		}
+		if active >= limits.Fleet {
+			return ErrNoCapacity
+		}
+	}
+
+	if limits.PoolBackend > 0 {
 		var active int
 		err = tx.QueryRow(`
 SELECT COUNT(*) FROM uecb_allocations
@@ -261,11 +282,11 @@ WHERE pool = $1 AND backend = $2 AND state IN ('reserved', 'ready', 'warm') AND 
 		if err != nil {
 			return fmt.Errorf("count active allocations: %w", err)
 		}
-		if active >= maxRunners {
+		if active >= limits.PoolBackend {
 			return ErrNoCapacity
 		}
 	}
-	if backendLimit > 0 {
+	if limits.Backend > 0 {
 		var backendActive int
 		err = tx.QueryRow(`
 SELECT COUNT(*) FROM uecb_allocations
@@ -274,11 +295,11 @@ WHERE backend = $1 AND state IN ('reserved', 'ready', 'warm') AND id <> $2
 		if err != nil {
 			return fmt.Errorf("count backend allocations: %w", err)
 		}
-		if backendActive >= backendLimit {
+		if backendActive >= limits.Backend {
 			return ErrNoCapacity
 		}
 	}
-	if tenantQuota > 0 {
+	if limits.Tenant > 0 {
 		var tenantActive int
 		err = tx.QueryRow(`
 SELECT COUNT(*) FROM uecb_allocations
@@ -287,12 +308,12 @@ WHERE pool = $1 AND tenant = $2 AND state IN ('reserved', 'ready', 'warm') AND i
 		if err != nil {
 			return fmt.Errorf("count tenant allocations: %w", err)
 		}
-		if tenantActive >= tenantQuota {
+		if tenantActive >= limits.Tenant {
 			return ErrNoCapacity
 		}
 	}
-	if groupCap > 0 {
-		members := groupMembers
+	if limits.Group > 0 {
+		members := limits.GroupMembers
 		if len(members) == 0 {
 			members = []model.BackendName{status.SelectedBackend}
 		}
@@ -311,7 +332,7 @@ WHERE backend IN (%s) AND state IN ('reserved', 'ready', 'warm') AND id <> $%d
 		if err != nil {
 			return fmt.Errorf("count capacity group allocations: %w", err)
 		}
-		if groupActive >= groupCap {
+		if groupActive >= limits.Group {
 			return ErrNoCapacity
 		}
 	}
@@ -319,6 +340,17 @@ WHERE backend IN (%s) AND state IN ('reserved', 'ready', 'warm') AND id <> $%d
 		return err
 	}
 	return tx.Commit()
+}
+
+const fleetActiveSQL = `
+SELECT COUNT(*) FROM uecb_allocations
+WHERE state IN ('reserved', 'ready', 'warm') AND id <> $1
+`
+
+func (p *Postgres) CountFleetActive() (int, error) {
+	var active int
+	err := p.db.QueryRow(fleetActiveSQL, "").Scan(&active)
+	return active, err
 }
 
 func (p *Postgres) CountActive(pool model.PoolName, backend model.BackendName) int {

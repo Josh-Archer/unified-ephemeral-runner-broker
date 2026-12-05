@@ -851,6 +851,29 @@ Prometheus exposes `uecb_pool_routing_mode{pool,mode}` as a gauge with value 1 f
 
 `hostedOverflow` controls GitHub-hosted overflow separately. Its GitHub Actions minutes check gates that hosted fallback. Pool routing selects among the broker's configured backends.
 
+Set `broker.maxConcurrentRunners: 16` to share one admission limit across
+every pool, repository, and backend using the same broker state store.
+Reserved, ready, and warm allocations count toward this limit, including
+allocations persisted before it was enabled. Pending jobs do not count.
+Existing backend limits still constrain eligibility. Capacity matrix rows
+show the shared headroom available to each backend and cannot be added together.
+Warm handoff currently takes a temporary demand reservation before claiming
+the warm runner, so leave headroom for that handoff when enabling prewarm.
+
+Use the same limit on every replica and a shared PostgreSQL store for HA.
+Roll out the supporting binary to every replica before activating the limit.
+If the fleet starts above the limit, new reservations wait for allocations
+to finish. An omitted or zero limit preserves existing behavior.
+
+With a positive limit, the existing `hostedOverflow` controller reconciles
+managed repository variables back to their self-hosted values. The variable
+flip applies to future jobs and provides no per-job reservation or release.
+Jobs already assigned to GitHub-hosted runners, direct hosted jobs, and
+provider runners surviving cleanup failures are outside allocation accounting.
+A hard limit on live compute that includes these jobs requires a hosted
+admission protocol and provider teardown confirmation.
+
+
 `lambda` remains backward-compatible with older pinned requests: if the real `lambda` backend is disabled for a pool but `codebuild` is enabled, the broker treats a pinned `lambda` request as `codebuild`.
 
 ## Tier-Aware Routing
