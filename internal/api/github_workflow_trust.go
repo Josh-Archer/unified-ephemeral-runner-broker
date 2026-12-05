@@ -29,9 +29,8 @@ func trustedWorkflowJobFromContext(ctx context.Context, pool model.PoolName, req
 		strings.EqualFold(trust.repository, request.TargetRepository)
 }
 
-// checkTrustedWorkflowJob gates launch, not GitHub execution assignment. The
-// registered runner still has shared webhook labels; execution binding requires
-// GitHub-enforced workflow restrictions or allocation-specific routing.
+// checkTrustedWorkflowJob authorizes webhook demand. The Cloud Run dispatcher
+// separately binds its worker to the Actions check for this job.
 func (h *githubWebhookHandler) checkTrustedWorkflowJob(ctx context.Context, pool model.PoolConfig, repository string, payload workflowJobPayload) (string, error) {
 	owner, repo, valid := strings.Cut(repository, "/")
 	if !valid || owner == "" || repo == "" || strings.Contains(repo, "/") ||

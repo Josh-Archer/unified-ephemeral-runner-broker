@@ -209,16 +209,17 @@ type WorkflowRun struct {
 
 // WorkflowJob is the queued-job subset needed by the broker reconciler.
 type WorkflowJob struct {
-	Name       string    `json:"name"`
-	HeadBranch string    `json:"head_branch"`
-	HeadSHA    string    `json:"head_sha"`
-	RunAttempt int       `json:"run_attempt"`
-	ID         int64     `json:"id"`
-	RunID      int64     `json:"run_id"`
-	Status     string    `json:"status"`
-	Labels     []string  `json:"labels"`
-	CreatedAt  time.Time `json:"created_at"`
-	StartedAt  time.Time `json:"started_at"`
+	CheckRunURL string    `json:"check_run_url"`
+	Name        string    `json:"name"`
+	HeadBranch  string    `json:"head_branch"`
+	HeadSHA     string    `json:"head_sha"`
+	RunAttempt  int       `json:"run_attempt"`
+	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
+	Status      string    `json:"status"`
+	Labels      []string  `json:"labels"`
+	CreatedAt   time.Time `json:"created_at"`
+	StartedAt   time.Time `json:"started_at"`
 }
 
 // ListRepositories returns repositories visible to the configured owner or

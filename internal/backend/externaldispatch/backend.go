@@ -57,6 +57,8 @@ type dispatchRequest struct {
 	JobTimeoutSeconds int64          `json:"job_timeout_seconds"`
 	GitHub            dispatchGitHub `json:"github"`
 	JITConfig         string         `json:"jit_config,omitempty"`
+	BoundJITConfig    string         `json:"bound_jit_config,omitempty"`
+	ExpectedJobID     string         `json:"expected_job_id,omitempty"`
 }
 
 type dispatchGitHub struct {
@@ -182,6 +184,25 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		},
 	}
 
+	bound := b.name == model.BackendCloudRun && pool.WebhookWorkflowTrust != nil
+	if bound {
+		repo := request.TargetRepository
+		if !jitMode || repo == "" || request.WorkflowJobID <= 0 || scope.Type != model.GitHubScopeRepository || !strings.EqualFold(repo, scope.Owner+"/"+scope.Repository) || !strings.EqualFold(repo, allocation.TargetRepository()) {
+			return backend.ProvisionedRunner{}, errors.New("bound Cloud Run requires repository-scoped JIT for an admitted workflow job")
+		}
+		checker, ok := b.registrar.(interface {
+			WorkflowJobAssignmentID(context.Context, string, int64) (string, error)
+		})
+		if !ok {
+			return backend.ProvisionedRunner{}, errors.New("bound workflow assignment lookup is unavailable")
+		}
+		payload.ExpectedJobID, err = checker.WorkflowJobAssignmentID(ctx, repo, request.WorkflowJobID)
+		if err != nil {
+			return backend.ProvisionedRunner{}, fmt.Errorf("verify Cloud Run workflow assignment: %w", err)
+		}
+		payload.Action = "dispatch-bound-job"
+		payload.RunnerLabels = combineLabels(nil, allocation.RequestedLabels, runnerLabel)
+	}
 	var jit github.JITConfig
 	provisioned := false
 	if jitMode {
@@ -190,7 +211,11 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 		if err != nil {
 			return backend.ProvisionedRunner{}, err
 		}
-		payload.JITConfig = jit.Encoded
+		if bound {
+			payload.BoundJITConfig = jit.Encoded
+		} else {
+			payload.JITConfig = jit.Encoded
+		}
 		// The registration is useless without a launched runner, so remove it
 		// on any failure. A runner that already took a job cannot be removed.
 		defer func() {

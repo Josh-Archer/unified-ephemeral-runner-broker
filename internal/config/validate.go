@@ -948,7 +948,7 @@ func validateWebhookLabels(cfg model.BrokerConfig) error {
 	seen := map[string]model.PoolName{}
 	enabled := false
 	for _, pool := range cfg.Pools {
-		if err := validateWebhookWorkflowTrust(pool); err != nil {
+		if err := validateWebhookWorkflowTrust(pool, cfg.GitHub.Scope); err != nil {
 			return err
 		}
 		if pool.WebhookJobTimeout < 0 {
@@ -998,7 +998,7 @@ func validateWebhookLabels(cfg model.BrokerConfig) error {
 var exactWorkflowPath = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(yml|yaml)$`)
 var exactWorkflowRepository = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-func validateWebhookWorkflowTrust(pool model.PoolConfig) error {
+func validateWebhookWorkflowTrust(pool model.PoolConfig, scope model.GitHubScope) error {
 	trust := pool.WebhookWorkflowTrust
 	if trust == nil {
 		return nil
@@ -1017,8 +1017,18 @@ func validateWebhookWorkflowTrust(pool model.PoolConfig) error {
 			return invalid("requires cold-only backends")
 		}
 	}
+	cloud := pool.Backends[model.BackendCloudRun]
+	if cloud.Enabled && cloud.Registration != model.RunnerRegistrationJIT {
+		return invalid("requires JIT registration on Cloud Run")
+	}
 	allowed := map[string]bool{}
 	for _, repo := range pool.WebhookRepositories {
+		if cloud.Enabled {
+			resolved, err := scope.ForRepository(repo)
+			if err != nil || resolved.Type != model.GitHubScopeRepository || !strings.EqualFold(resolved.Owner+"/"+resolved.Repository, repo) {
+				return invalid("requires Cloud Run registration on each requesting repository")
+			}
+		}
 		if !exactWorkflowRepository.MatchString(repo) {
 			return invalid("requires an exact webhookRepositories allowlist")
 		}

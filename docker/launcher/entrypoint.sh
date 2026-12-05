@@ -26,6 +26,18 @@ done
 
 jit_config="${UECB_JIT_CONFIG:-${ACTIONS_RUNNER_INPUT_JITCONFIG:-}}"
 unset UECB_JIT_CONFIG ACTIONS_RUNNER_INPUT_JITCONFIG
+bound=false
+if [[ -n "${UECB_BOUND_JIT_CONFIG+x}" || -n "${UECB_EXPECTED_JOB_ID+x}" ]]; then
+  if [[ -n "${jit_config}" || -z "${UECB_BOUND_JIT_CONFIG:-}" ||
+        ! "${UECB_EXPECTED_JOB_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ||
+        "${UECB_EXPECTED_JOB_ID}" == 00000000-0000-0000-0000-000000000000 ]]; then
+    echo "incomplete or mixed bound registration" >&2
+    exit 1
+  fi
+  jit_config="${UECB_BOUND_JIT_CONFIG}"
+  unset UECB_BOUND_JIT_CONFIG
+  bound=true
+fi
 if [[ -z "${jit_config}" ]]; then
   echo "missing required environment variable: UECB_JIT_CONFIG (the dispatch request's jit_config; set registration: jit on the broker backend)" >&2
   exit 1
@@ -33,6 +45,11 @@ fi
 
 RUNNER_VERSION="${RUNNER_VERSION:-2.333.1}"
 RUNNER_ROOT="${RUNNER_ROOT:-/runner}"
+if [[ "${bound}" == true ]]; then
+  # The frame guard and archive checksum are reviewed together.
+  [[ "${RUNNER_VERSION}" == 2.338.2 ]] || { echo "unsupported bound runner version" >&2; exit 1; }
+  RUNNER_ROOT="$(mktemp -d)"
+fi
 RUNNER_ARCHIVE="actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz"
 RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_ARCHIVE}"
 
@@ -41,6 +58,9 @@ cd "${RUNNER_ROOT}"
 
 if [[ ! -x "${RUNNER_ROOT}/bin/Runner.Listener" ]]; then
   curl -fsSLo "${RUNNER_ARCHIVE}" "${RUNNER_URL}"
+  if [[ "${bound}" == true ]]; then
+    printf '%s  %s\n' baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40 "${RUNNER_ARCHIVE}" | sha256sum --check --status
+  fi
   tar -xzf "${RUNNER_ARCHIVE}"
   rm -f "${RUNNER_ARCHIVE}"
 fi
@@ -49,4 +69,11 @@ fi
 # environment it gives to job steps.
 export ACTIONS_RUNNER_INPUT_JITCONFIG="${jit_config}"
 unset jit_config
+if [[ "${bound}" == true ]]; then
+  mv bin/Runner.Worker bin/Runner.Worker.stock
+  install -m 0755 /bootstrap/bound_worker.py bin/Runner.Worker
+  # An update request ends this one-shot container. Never restart on an
+  # updated version whose worker has not been guarded.
+  exec ./bin/Runner.Listener run
+fi
 exec ./run.sh

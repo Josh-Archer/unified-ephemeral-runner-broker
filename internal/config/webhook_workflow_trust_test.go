@@ -31,8 +31,32 @@ func TestValidateWebhookWorkflowTrust(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&p)
 			}
-			if err := validateWebhookWorkflowTrust(p); (err != nil) != tc.wantErr {
+			if err := validateWebhookWorkflowTrust(p, model.GitHubScope{Type: model.GitHubScopeOwner, Owner: "owner"}); (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, wanted error = %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTrustedCloudRequiresJITOnEachRequestingRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, registration, scopeType, repo string
+		wantErr                             bool
+	}{
+		{"requesting repository", model.RunnerRegistrationJIT, model.GitHubScopeOwner, "", false},
+		{"unbound organization", model.RunnerRegistrationJIT, model.GitHubScopeOrganization, "", true},
+		{"wrong fixed repo", model.RunnerRegistrationJIT, model.GitHubScopeRepository, "other", true},
+		{"matching fixed repo", model.RunnerRegistrationJIT, model.GitHubScopeRepository, "service", false},
+		{"implicit launcher", "", model.GitHubScopeOwner, "", true},
+		{"explicit launcher", model.RunnerRegistrationLauncher, model.GitHubScopeOwner, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := model.PoolConfig{WebhookLabels: []string{"sample"}, WebhookRepositories: []string{"org/service"},
+				WebhookWorkflowTrust: &model.WebhookWorkflowTrust{Rules: []model.WebhookWorkflowRule{{Repository: "org/service", Path: ".github/workflows/check.yml", Job: "Check", Event: "push"}}},
+				Backends:             map[model.BackendName]model.BackendConfig{model.BackendCloudRun: {Enabled: true, Registration: tc.registration}}}
+			scope := model.GitHubScope{Type: tc.scopeType, Owner: "org", Organization: "org", Repository: tc.repo}
+			if err := validateWebhookWorkflowTrust(pool, scope); (err != nil) != tc.wantErr {
+				t.Fatalf("got %v", err)
 			}
 		})
 	}

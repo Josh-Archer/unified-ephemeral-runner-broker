@@ -36,6 +36,7 @@ RUN --mount=type=bind,from=apt-ca,source=/etc/ssl/certs/ca-certificates.crt,targ
 
 WORKDIR /bootstrap
 COPY docker/launcher/entrypoint.sh /bootstrap/entrypoint.sh
+COPY docker/launcher/bound_worker.py /bootstrap/bound_worker.py
 RUN chmod +x /bootstrap/entrypoint.sh
 
 ENTRYPOINT ["/bootstrap/entrypoint.sh"]

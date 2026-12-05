@@ -9,6 +9,7 @@ on:
       - 'Dockerfile.lambda'
       - 'docker/lambda/handler.py'
       - 'docker/launcher/entrypoint.sh'
+      - 'docker/launcher/bound_worker.py'
       - '.github/workflows/runtime-apt-build-check.yml'
 
 permissions:
