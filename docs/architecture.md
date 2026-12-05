@@ -63,6 +63,14 @@ The default state store is in-memory. Supported store types:
 `replicaCount > 1` unless `stateStore.type` is `postgres`, and the broker process
 also refuses to start when `UECB_REPLICAS > 1` with a process-local store.
 
+The file store writes one JSON record per allocation (`allocations/<id>.json`
+next to the configured path), plus `admission.json` and `leader.json`. A save
+rewrites that record only, and an identical save does not touch the disk.
+`state-layout-v2` marks the directory as authoritative. Until that marker
+exists, startup still reads the legacy single-document snapshot, imports it on
+the first mutation, and deletes the snapshot. Pending demand, admission
+counters, and in-flight allocations come back from those records on restart.
+
 ### Failure mode: in-memory / process-local restart
 
 **`memory` (default) does not survive process restart.** Every allocation record is
