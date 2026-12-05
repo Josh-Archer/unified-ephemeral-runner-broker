@@ -676,3 +676,77 @@ func TestAzureContainerAppsJobsStagedUntilQuotaReservation(t *testing.T) {
 		t.Fatalf("Azure Jobs activation must fail closed, got %v", err)
 	}
 }
+
+func TestValidateOIDCIssuers(t *testing.T) {
+	cfg := Default()
+	cfg.Broker.API.OIDCIssuers = []model.OIDCIssuerConfig{
+		{
+			Issuer:            model.DefaultGitHubOIDCIssuer,
+			AllowedAlgorithms: []string{"RS256"},
+		},
+		{
+			Issuer:            "https://oidc.example.com",
+			AllowedAlgorithms: []string{"PS256", "PS384", "PS512"},
+			JWKSURI:           "https://oidc.example.com/.well-known/jwks.json",
+		},
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("valid oidcIssuers should pass validation: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		issuers []model.OIDCIssuerConfig
+	}{
+		{
+			name: "alg none rejected",
+			issuers: []model.OIDCIssuerConfig{{
+				Issuer:            "https://oidc.example.com",
+				AllowedAlgorithms: []string{"none"},
+			}},
+		},
+		{
+			name: "HS256 rejected",
+			issuers: []model.OIDCIssuerConfig{{
+				Issuer:            "https://oidc.example.com",
+				AllowedAlgorithms: []string{"HS256"},
+			}},
+		},
+		{
+			name: "empty allowlist rejected",
+			issuers: []model.OIDCIssuerConfig{{
+				Issuer: "https://oidc.example.com",
+			}},
+		},
+		{
+			name: "duplicate issuer rejected",
+			issuers: []model.OIDCIssuerConfig{
+				{Issuer: "https://oidc.example.com", AllowedAlgorithms: []string{"PS256"}},
+				{Issuer: "https://oidc.example.com", AllowedAlgorithms: []string{"RS256"}},
+			},
+		},
+		{
+			name: "invalid issuer URL rejected",
+			issuers: []model.OIDCIssuerConfig{{
+				Issuer:            "not-a-url",
+				AllowedAlgorithms: []string{"RS256"},
+			}},
+		},
+		{
+			name: "invalid jwksURI rejected",
+			issuers: []model.OIDCIssuerConfig{{
+				Issuer:            "https://oidc.example.com",
+				AllowedAlgorithms: []string{"PS256"},
+				JWKSURI:           "ftp://oidc.example.com/jwks",
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			c.Broker.API.OIDCIssuers = tc.issuers
+			if err := Validate(c); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}

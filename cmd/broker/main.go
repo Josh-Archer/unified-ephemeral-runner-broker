@@ -139,11 +139,16 @@ func main() {
 	}
 	server := api.NewServerWithPolicy(
 		service,
-		[]string{"https://token.actions.githubusercontent.com"},
+		[]string{model.DefaultGitHubOIDCIssuer},
 		cfg.Broker.API.OIDCAudience,
 		cfg.Broker.AllowUnauthenticated,
 		cfg.Broker.API.OIDCPolicy,
 	)
+	if len(cfg.Broker.API.OIDCIssuers) > 0 {
+		if err := server.SetOIDCIssuers(cfg.Broker.API.OIDCIssuers); err != nil {
+			log.Fatalf("configure oidc issuers: %v", err)
+		}
+	}
 
 	// ctx is the server lifetime context; it is cancelled on SIGINT/SIGTERM
 	// so background loops such as the queued-job reconciler stop on shutdown.

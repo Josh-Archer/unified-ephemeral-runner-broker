@@ -59,6 +59,20 @@ func NewServerWithPolicy(service *Service, allowedIssuers []string, expectedAud 
 	}
 }
 
+// SetOIDCIssuers configures the server's trusted OIDC issuers, per-issuer
+// signature algorithm allowlists, and optional pinned JWKS URIs.
+func (s *Server) SetOIDCIssuers(issuers []model.OIDCIssuerConfig) error {
+	if err := s.oidcVerifier.ConfigureIssuers(issuers); err != nil {
+		return err
+	}
+	allowed := make([]string, 0, len(issuers))
+	for _, cfg := range issuers {
+		allowed = append(allowed, strings.TrimSpace(cfg.Issuer))
+	}
+	s.allowedIssuers = allowed
+	return nil
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/allocations", s.handleAllocations)

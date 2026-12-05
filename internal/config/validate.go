@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -55,6 +56,9 @@ func validateAll(cfg model.BrokerConfig) error {
 		return err
 	}
 	if err := validateAPIWorkflowAdmission(cfg); err != nil {
+		return err
+	}
+	if err := validateOIDCIssuers(cfg.Broker.API.OIDCIssuers); err != nil {
 		return err
 	}
 	if err := validateWebhookLabels(cfg); err != nil {
@@ -1250,6 +1254,54 @@ func validateManagedAzureVM(cfg model.BrokerConfig) error {
 				return fmt.Errorf("managed azure-vm cannot mix with legacy static-label pools")
 			}
 		}
+	}
+	return nil
+}
+
+func validateOIDCIssuers(issuers []model.OIDCIssuerConfig) error {
+	if len(issuers) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(issuers))
+	for i, entry := range issuers {
+		issuer := strings.TrimSpace(entry.Issuer)
+		if issuer == "" {
+			return fmt.Errorf("broker.api.oidcIssuers[%d].issuer must be non-empty", i)
+		}
+		if err := validateHTTPURL(issuer); err != nil {
+			return fmt.Errorf("broker.api.oidcIssuers[%d].issuer: %w", i, err)
+		}
+		if _, dup := seen[issuer]; dup {
+			return fmt.Errorf("broker.api.oidcIssuers[%d].issuer: duplicate issuer %q", i, issuer)
+		}
+		seen[issuer] = struct{}{}
+
+		if len(entry.AllowedAlgorithms) == 0 {
+			return fmt.Errorf("broker.api.oidcIssuers[%d].allowedAlgorithms must be non-empty", i)
+		}
+		for _, alg := range entry.AllowedAlgorithms {
+			switch alg {
+			case "RS256", "PS256", "PS384", "PS512":
+			default:
+				return fmt.Errorf("broker.api.oidcIssuers[%d].allowedAlgorithms: unsupported algorithm %q (supported: RS256, PS256, PS384, PS512)", i, alg)
+			}
+		}
+		if jwksURI := strings.TrimSpace(entry.JWKSURI); jwksURI != "" {
+			if err := validateHTTPURL(jwksURI); err != nil {
+				return fmt.Errorf("broker.api.oidcIssuers[%d].jwksURI: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateHTTPURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL %q: %w", raw, err)
+	}
+	if (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return fmt.Errorf("URL %q must use http or https with a non-empty host", raw)
 	}
 	return nil
 }
