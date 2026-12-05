@@ -52,8 +52,9 @@ type GitHubWebhookOptions struct {
 	// WorkflowRun reads the run a queued job belongs to. It is required when
 	// RejectForks or AllowedActors is set; a failed lookup fails the delivery
 	// rather than allocating.
-	WorkflowRun  func(ctx context.Context, repository string, runID int64) (github.WorkflowRun, error)
-	WorkflowJobs interface {
+	WorkflowRun    func(ctx context.Context, repository string, runID int64) (github.WorkflowRun, error)
+	WorkflowBranch func(context.Context, string, string) (github.WorkflowBranch, error)
+	WorkflowJobs   interface {
 		ListRepositories(context.Context, model.GitHubScope) ([]string, error)
 		ListQueuedWorkflowRuns(context.Context, string, time.Time) ([]int64, error)
 		ListWorkflowJobs(context.Context, string, int64) ([]github.WorkflowJob, error)
@@ -1487,13 +1488,31 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 		if !payload.WorkflowJob.CreatedAt.IsZero() {
 			h.metrics.queue.queued(jobID, pool.Name, payload.WorkflowJob.CreatedAt, h.service.now())
 		}
-		if reason, err := h.checkWorkflowRun(ctx, repository, jobID, payload.WorkflowJob.RunID); err != nil {
+		var reason string
+		var err error
+		if pool.WebhookWorkflowTrust != nil {
+			// A fresh check is required even if another job on this run was
+			// admitted earlier or a prior delivery recorded an allocation.
+			reason, err = h.checkTrustedWorkflowJob(ctx, pool, repository, payload)
+		} else {
+			reason, err = h.checkWorkflowRun(ctx, repository, jobID, payload.WorkflowJob.RunID)
+		}
+		if err != nil {
 			return nil, 0, err
-		} else if reason != "" {
+		}
+		if reason != "" {
 			return ignored(reason)
+		}
+		if pool.WebhookWorkflowTrust != nil {
+			ctx = withTrustedWorkflowJob(ctx, pool.Name, jobID, repository)
 		}
 		allocation, created, err := h.service.AllocateForWorkflowJob(ctx, pool, jobID, repository, payload.WorkflowJob.Labels)
 		if err != nil {
+			if pool.WebhookWorkflowTrust != nil && workflowCapacityError(model.AllocationRequest{WorkflowJobID: jobID}, err) {
+				// Re-discover and re-authorize via the GitHub reconciler; do
+				// not persist an assertion that outlives this metadata read.
+				return ignored("trusted_workflow_waiting_for_capacity")
+			}
 			if errors.Is(err, model.ErrUnknownSizeClass) {
 				// A bad size label cannot be fixed by retrying the delivery.
 				// Ack it and record the message; GitHub does not retry HTTP 500,
