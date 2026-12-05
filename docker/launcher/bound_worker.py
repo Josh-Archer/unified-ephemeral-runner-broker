@@ -43,6 +43,7 @@ def main():
     in_fd, out_fd = map(int, sys.argv[2:])
     if min(in_fd, out_fd) < 3 or in_fd == out_fd:
         raise ValueError("invalid worker pipes")
+    os.environ.pop("UECB_VERIFIED_JOB_ID", None)
     expected = os.environ.pop("UECB_EXPECTED_JOB_ID")
     # The buffered reader can absorb bytes from the next (e.g. cancel)
     # message. Use the same reader for the entire session.
@@ -70,6 +71,7 @@ def main():
     os.close(reader)
     os.set_inheritable(out_fd, True)
     worker = str(Path(sys.argv[0]).with_name("Runner.Worker.stock"))
+    os.environ["UECB_VERIFIED_JOB_ID"] = expected
     print("Verified Actions worker assignment " + expected, file=sys.stderr, flush=True)
     os.execv(worker, [worker, *sys.argv[1:]])
 

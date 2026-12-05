@@ -35,7 +35,7 @@ if [[ -n "${UECB_BOUND_JIT_CONFIG+x}" || -n "${UECB_EXPECTED_JOB_ID+x}" ]]; then
     exit 1
   fi
   jit_config="${UECB_BOUND_JIT_CONFIG}"
-  unset UECB_BOUND_JIT_CONFIG
+  unset UECB_BOUND_JIT_CONFIG UECB_VERIFIED_JOB_ID
   bound=true
 fi
 if [[ -z "${jit_config}" ]]; then

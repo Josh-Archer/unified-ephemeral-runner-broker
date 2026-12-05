@@ -48,6 +48,8 @@ class BoundWorkerTests(unittest.TestCase):
             stock = Path(root, "Runner.Worker.stock")
             stock.write_text('''#!/usr/bin/env python3
 import os, struct, sys
+assert os.environ["UECB_VERIFIED_JOB_ID"] == "12061722-69f3-5b97-8cc6-a15762b2c859"
+assert "UECB_EXPECTED_JOB_ID" not in os.environ
 with os.fdopen(int(sys.argv[2]), "rb") as reader, os.fdopen(int(sys.argv[3]), "wb", buffering=0) as writer:
     for _ in range(2):
         header = reader.read(8)
@@ -60,7 +62,7 @@ with os.fdopen(int(sys.argv[2]), "rb") as reader, os.fdopen(int(sys.argv[3]), "w
             with os.fdopen(write_fd, "wb", buffering=0) as send, os.fdopen(read_fd, "rb", buffering=0) as recv:
                 proc = subprocess.Popen(
                     [worker, "spawnclient", str(source), str(result)], pass_fds=(source, result),
-                    env={**os.environ, "UECB_EXPECTED_JOB_ID": JOB}, stderr=subprocess.PIPE,
+                    env={**os.environ, "UECB_EXPECTED_JOB_ID": JOB, "UECB_VERIFIED_JOB_ID": OTHER_JOB}, stderr=subprocess.PIPE,
                 )
                 os.close(source)
                 os.close(result)

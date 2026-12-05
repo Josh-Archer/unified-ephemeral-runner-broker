@@ -47,7 +47,9 @@ worker the wrapper reads the first anonymous-pipe message from the listener
 and compares its job GUID to the admitted check UUID. It refuses missing,
 ambiguous, malformed and differing assignments before job setup. Matching
 frames and subsequent cancellation messages pass through to the stock
-worker. The wrapper emits only an acceptance marker with the expected UUID.
+worker. On a match the wrapper prints the verified UUID and supplies it to
+the stock worker as `UECB_VERIFIED_JOB_ID` so a trusted step can record it
+alongside the provider execution ID.
 No GitHub API credential or new service-account role goes to the runner.
 
 GitHub documents `external_id` as app-provided. Equality to the listener's
