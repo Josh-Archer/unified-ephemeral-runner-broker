@@ -972,7 +972,7 @@ jobs:
     runs-on: ${{ vars.UECB_SHARED_RUNS_ON || 'uecb-shared' }}
 ```
 
-- **Backed up** means an allocation in the pool has waited `saturateAfter` without a runner picking up its job: queued for capacity, or given a backend whose runner has not registered yet (for example a Pending pod).
+- **Backed up** means an allocation in the pool has waited `saturateAfter` without a runner picking up its job: queued for capacity, including a webhook or rescue allocation whose backends are all disabled by tier policy, or given a backend whose runner has not registered yet (for example a Pending pod). Tier policy still does not enable a disabled backend.
 - **Public repositories** switch whenever the pool is backed up; standard GitHub-hosted runners are free for them.
 - **Private repositories** use the account's included minutes, so they switch only while every `budgetRules` entry is under its limit. The rules are evaluated through `broker.tierRouting` under backend `github-hosted`. A missing, stale or unknown reading counts as over budget, and with no rules private repositories never switch.
 - The broker writes a variable only when its value changes. It needs the GitHub App **Variables: write** repository permission, and it reads repository visibility once an hour.
