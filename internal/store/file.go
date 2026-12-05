@@ -16,7 +16,7 @@ import (
 
 // File is the single-replica state store. It used to marshal every allocation,
 // the admission document, and leader leases into one JSON file on every
-// mutation (home#6057). A queued-CI retry then rewrote that whole snapshot,
+// mutation. A queued-CI retry then rewrote that whole snapshot,
 // about 0.7 MB per save and several saves a second. Records are now separate
 // files so a change rewrites only the record that changed, and an identical
 // save does not touch the disk.
@@ -752,7 +752,7 @@ func fsyncDir(path string) error {
 }
 
 // writeFileAtomic replaces path with data so a crash leaves either the old or
-// the new contents, never a truncated or zero-filled file (home#4206): write
+// the new contents, never a truncated or zero-filled file: write
 // a temp file in the same directory, fsync it, rename it over path, then fsync
 // the directory so the rename itself is durable.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

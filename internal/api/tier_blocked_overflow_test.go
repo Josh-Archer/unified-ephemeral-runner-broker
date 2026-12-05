@@ -80,23 +80,23 @@ func (f *overflowGitHub) MonthlyHostedMinutes(context.Context, string, time.Time
 	return 0, errors.New("minutes unused")
 }
 
-// TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips is the local
-// harness for home#6022: a tier-blocked shared-shell-large webhook allocation
-// stays pending, and hosted overflow flips UECB_LARGE_RUNS_ON to ubuntu-latest
-// only after the allocation has waited saturateAfter (2m).
+// TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips checks that a
+// tier-blocked shared-shell-large webhook allocation stays pending, and that
+// hosted overflow flips UECB_LARGE_RUNS_ON to ubuntu-latest only after the
+// allocation has waited saturateAfter (2m).
 func TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips(t *testing.T) {
 	const (
 		poolName   model.PoolName    = "shared-shell-large"
 		desktop    model.BackendName = "kubernetes-desktop-shell-large"
-		homelab1   model.BackendName = "kubernetes-homelab1-shell-large"
-		repository                   = "Josh-Archer/home"
+		backendA   model.BackendName = "kubernetes-backend-a-shell-large"
+		repository                   = "owner/repo"
 		variable                     = "UECB_LARGE_RUNS_ON"
 	)
 	cfg := workflowQueueConfig()
 	cfg.Broker.Queue.MaxAttempts = 1
 	cfg.Broker.TierRouting.Enabled = true
 	cfg.Broker.TierRouting.FailureMode = tier.FailureModePassThrough
-	cfg.GitHub.Scope = model.GitHubScope{Type: model.GitHubScopeRepository, Owner: "Josh-Archer", Repository: "home"}
+	cfg.GitHub.Scope = model.GitHubScope{Type: model.GitHubScopeRepository, Owner: "owner", Repository: "repo"}
 	cfg.Pools = []model.PoolConfig{{
 		Name:              poolName,
 		Scheduler:         "round-robin",
@@ -119,12 +119,12 @@ func TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips(t *testing.T) {
 		},
 		Backends: map[model.BackendName]model.BackendConfig{
 			desktop:  {Enabled: true, Healthy: true, MaxRunners: 10},
-			homelab1: {Enabled: false, Healthy: true, MaxRunners: 5},
+			backendA: {Enabled: false, Healthy: true, MaxRunners: 5},
 		},
 	}}
 	desktopBackend := &forbidProvision{testBackend: testBackend{name: desktop}}
-	homelabBackend := &forbidProvision{testBackend: testBackend{name: homelab1}}
-	service := NewService(cfg, backend.NewRegistry(desktopBackend, homelabBackend), nil)
+	backendAClient := &forbidProvision{testBackend: testBackend{name: backendA}}
+	service := NewService(cfg, backend.NewRegistry(desktopBackend, backendAClient), nil)
 	t0 := time.Date(2026, 12, 5, 2, 49, 0, 0, time.UTC)
 	now := t0
 	service.now = func() time.Time { return now }
@@ -149,14 +149,14 @@ func TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips(t *testing.T) {
 	if pending.State != model.StatePending || pending.Metadata["queue_reason"] != "tier-blocked" || !pending.CreatedAt.Equal(t0) || pending.SelectedBackend != "" {
 		t.Fatalf("tier-blocked demand was not kept pending: %+v", pending)
 	}
-	if cfg.Pools[0].Backends[homelab1].Enabled {
-		t.Fatal("disabled homelab1 backend was enabled")
+	if cfg.Pools[0].Backends[backendA].Enabled {
+		t.Fatal("disabled backend-a was enabled")
 	}
 	if !strings.Contains(pending.Error, "all backends disabled by tier policy") {
 		t.Fatalf("pending allocation lost the tier-policy error: %q", pending.Error)
 	}
 	t.Logf("t=0 state=%s queue_reason=%s created=%s backend=%q provisions=%d error=%q",
-		pending.State, pending.Metadata["queue_reason"], pending.CreatedAt.Format(time.RFC3339), pending.SelectedBackend, desktopBackend.calls+homelabBackend.calls, pending.Error)
+		pending.State, pending.Metadata["queue_reason"], pending.CreatedAt.Format(time.RFC3339), pending.SelectedBackend, desktopBackend.calls+backendAClient.calls, pending.Error)
 
 	gh := &overflowGitHub{private: map[string]bool{repository: true}}
 	controller := overflow.New(cfg, gh, service.Store(), manager)
@@ -190,8 +190,8 @@ func TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips(t *testing.T) {
 	reconcileAt(t0.Add(90*time.Second), "uecb-shared-large", 0)
 	reconcileAt(t0.Add(2*time.Minute), "ubuntu-latest", 1)
 	reconcileAt(t0.Add(3*time.Minute), "ubuntu-latest", 1)
-	if desktopBackend.calls != 0 || homelabBackend.calls != 0 {
-		t.Fatalf("tier policy provisioned a backend: desktop=%d homelab1=%d", desktopBackend.calls, homelabBackend.calls)
+	if desktopBackend.calls != 0 || backendAClient.calls != 0 {
+		t.Fatalf("tier policy provisioned a backend: desktop=%d backend-a=%d", desktopBackend.calls, backendAClient.calls)
 	}
 	got, _ := service.Get(pending.ID)
 	if !strings.Contains(got.Error, "all backends disabled by tier policy") {

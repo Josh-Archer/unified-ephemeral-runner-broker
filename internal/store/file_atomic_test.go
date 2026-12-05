@@ -9,7 +9,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
-// home#4206: a crash mid-write left the state file full of NUL bytes. A failed
+// A crash mid-write left the state file full of NUL bytes. A failed
 // record write must leave the previous record intact, and a successful one
 // must leave no temp file behind.
 func TestFileStorePersistIsAtomic(t *testing.T) {
@@ -75,7 +75,7 @@ func TestFileStorePersistIsAtomic(t *testing.T) {
 	}
 }
 
-// home#4206: NewFromConfig returned NewFile's (*File)(nil) as a non-nil Store
+// NewFromConfig returned NewFile's (*File)(nil) as a non-nil Store
 // on error, so callers' nil checks passed and the broker panicked.
 func TestNewFromConfigFileErrorReturnsUntypedNil(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "allocations.json")
