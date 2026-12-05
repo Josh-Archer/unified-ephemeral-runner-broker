@@ -912,7 +912,8 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 	reserveRequest := request
 	fallbackPool := pool
 	var preReserved bool
-	if alternatives := s.untriedLocalBackends(pool, request); len(alternatives.Backends) > 0 {
+	overflow := pool.EffectiveRoutingMode() == model.RoutingOverflow
+	if alternatives := s.untriedLocalBackends(pool, request); overflow && len(alternatives.Backends) > 0 {
 		candidate, reserveErr := s.reserve(alternatives, request)
 		switch {
 		case reserveErr == nil:
@@ -925,7 +926,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 			return model.AllocationStatus{}, reserveErr
 		}
 	}
-	if !preReserved && request.Backend == nil && hasFallbackBackend(pool) {
+	if overflow && !preReserved && request.Backend == nil && hasFallbackBackend(pool) {
 		arcCfg, arcConfigured := pool.Backends[model.BackendARC]
 		localPool := localBackends(pool)
 		if !arcConfigured && !arcWasConfigured && len(localPool.Backends) > 0 {
@@ -935,7 +936,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 			switch {
 			case reserveErr == nil:
 				selected = candidate
-				reservePool, preReserved = localPool, true
+				preReserved = true
 			case errors.Is(reserveErr, scheduler.ErrNoCapacity):
 				reservePool = fallbackBackends(pool)
 				logAllocationEvent(ctx, "local_fallback", map[string]string{
@@ -1001,8 +1002,12 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 	// Preserve warm starts among the selected lane. ARC remains preferred even
 	// when a cloud backend currently has a warm allocation.
 	var warmPreference model.BackendName
-	if request.Backend == nil {
-		if preferred, ok := s.preferredWarmBackend(reservePool); ok && !preReserved {
+	if overflow && request.Backend == nil && !preReserved {
+		warmPool := reservePool
+		if locals := localBackends(reservePool); len(locals.Backends) > 0 {
+			warmPool = locals
+		}
+		if preferred, ok := s.preferredWarmBackend(warmPool); ok {
 			warmPreference = preferred
 			reserveRequest.Backend = &warmPreference
 		}
@@ -1028,6 +1033,10 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				warmPreference = ""
 				reserveRequest.Backend = nil
 				if errors.Is(err, scheduler.ErrNoCapacity) {
+					if !isCloudFallback(preferred) && fallbackTarget(reservePool) == "cloud" {
+						// Retry unpinned so available local capacity still wins.
+						continue
+					}
 					if alternatives := localReservationFallback(reservePool, preferred); len(alternatives.Backends) > 0 {
 						reservePool = alternatives
 						continue
@@ -1063,11 +1072,17 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				s.observer.ObserveBackendAdmissionRejected(reservePool.Name, selected, decision.Reason)
 				switch decision.Reason {
 				case "circuit-open":
-					if selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(withoutBackend(fallbackPool, selected)) {
-						logARCFallback(ctx, pool.Name, "circuit-open", fallbackTarget(fallbackBackends(withoutBackend(fallbackPool, selected))))
-						reservePool = fallbackBackends(withoutBackend(fallbackPool, selected))
+					if overflow && selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(fallbackPool) {
+						logARCFallback(ctx, pool.Name, "circuit-open", fallbackTarget(fallbackBackends(fallbackPool)))
+						reservePool = fallbackBackends(fallbackPool)
 						reserveRequest.Backend = nil
 						continue
+					}
+					if !overflow && pinnedBackend == nil {
+						reservePool = withoutBackend(reservePool, selected)
+						if len(reservePool.Backends) > 0 {
+							continue
+						}
 					}
 					err := fmt.Errorf("selected backend %q is not admissible: %w", selected, ErrBackendCircuitOpen)
 					if queued, ok := s.queueAllocation(ctx, reserveRequest, reservePool.Name, selected, err, existing); ok {
@@ -1077,9 +1092,9 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					return model.AllocationStatus{}, err
 				case "rate-limited":
 					rateLimitedFallback = selected
-					if selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(withoutBackend(fallbackPool, selected)) {
-						logARCFallback(ctx, pool.Name, "rate-limited", fallbackTarget(fallbackBackends(withoutBackend(fallbackPool, selected))))
-						reservePool = fallbackBackends(withoutBackend(fallbackPool, selected))
+					if overflow && selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(fallbackPool) {
+						logARCFallback(ctx, pool.Name, "rate-limited", fallbackTarget(fallbackBackends(fallbackPool)))
+						reservePool = fallbackBackends(fallbackPool)
 					} else {
 						reservePool = withoutBackend(reservePool, selected)
 					}
@@ -1256,8 +1271,8 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					"backend":       string(selected),
 					"error":         err.Error(),
 				})
-				if selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(withoutBackend(fallbackPool, selected)) {
-					logARCFallback(ctx, pool.Name, "provider-capacity-rejected", fallbackTarget(fallbackBackends(withoutBackend(fallbackPool, selected))))
+				if overflow && selected == model.BackendARC && pinnedBackend == nil && hasFallbackBackend(fallbackPool) {
+					logARCFallback(ctx, pool.Name, "provider-capacity-rejected", fallbackTarget(fallbackBackends(fallbackPool)))
 				}
 				if pinnedBackend != nil && *pinnedBackend == selected && !fallbackFromRateLimit {
 					// Pinned requests are not silently rerouted on live-capacity rejection.
@@ -1266,8 +1281,8 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 					}
 					return model.AllocationStatus{}, fmt.Errorf("pinned backend %q live capacity exhausted: %w", selected, ErrBackendLiveCapacity)
 				}
-				if selected == model.BackendARC && pinnedBackend == nil {
-					reservePool = fallbackBackends(withoutBackend(fallbackPool, selected))
+				if overflow && selected == model.BackendARC && pinnedBackend == nil {
+					reservePool = fallbackBackends(fallbackPool)
 				} else {
 					reservePool = withoutBackend(reservePool, selected)
 				}
@@ -1285,9 +1300,15 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				}
 				return model.AllocationStatus{}, fmt.Errorf("selected backend %q capacity exhausted and no fallback backend is available: %w", selected, ErrBackendLiveCapacity)
 			}
-			if selected == model.BackendARC && pinnedBackend == nil && isARCUnavailableFailure(err) && hasFallbackBackend(withoutBackend(fallbackPool, selected)) {
-				logARCFallback(ctx, pool.Name, arcFailureReason(err), fallbackTarget(fallbackBackends(withoutBackend(fallbackPool, selected))))
-				reservePool = fallbackBackends(withoutBackend(fallbackPool, selected))
+			arcFallbackPool := reservePool
+			if overflow {
+				arcFallbackPool = fallbackPool
+			}
+			if selected == model.BackendARC && pinnedBackend == nil && isARCUnavailableFailure(err) && hasFallbackBackend(arcFallbackPool) {
+				reservePool = fallbackBackends(arcFallbackPool)
+				if overflow {
+					logARCFallback(ctx, pool.Name, arcFailureReason(err), fallbackTarget(reservePool))
+				}
 				reserveRequest.Backend = nil
 				if existing.ID == "" {
 					_ = s.store.Delete(allocation.ID)
@@ -3125,7 +3146,43 @@ func (s *Service) schedulerForPool(pool model.PoolConfig) scheduler.Scheduler {
 }
 
 func (s *Service) reserve(pool model.PoolConfig, request model.AllocationRequest) (model.BackendName, error) {
-	if s.qualityAwareEnabled() && request.Backend == nil {
+	if request.Backend != nil {
+		return s.reserveScheduled(pool, request)
+	}
+	if pool.EffectiveRoutingMode() != model.RoutingOverflow {
+		// Keep the ring stable across request-specific filters. Disabled entries
+		// retain their place in the ring but cannot be reserved.
+		if configured, err := s.resolvePool(pool.Name); err == nil && len(configured.Backends) > len(pool.Backends) {
+			backends := make(map[model.BackendName]model.BackendConfig, len(configured.Backends))
+			for name, cfg := range configured.Backends {
+				cfg.Enabled = false
+				backends[name] = cfg
+			}
+			for name, cfg := range pool.Backends {
+				backends[name] = cfg
+			}
+			pool.Backends = backends
+		}
+		return s.reserveScheduled(pool, request)
+	}
+	if locals := localBackends(pool); len(locals.Backends) > 0 && fallbackTarget(pool) == "cloud" {
+		selected, err := s.reserveOverflowLane(locals, request)
+		if !errors.Is(err, scheduler.ErrNoCapacity) {
+			return selected, err
+		}
+		clear(locals.Backends)
+		for name, cfg := range pool.Backends {
+			if isCloudFallback(name) {
+				locals.Backends[name] = cfg
+			}
+		}
+		pool = locals
+	}
+	return s.reserveOverflowLane(pool, request)
+}
+
+func (s *Service) reserveOverflowLane(pool model.PoolConfig, request model.AllocationRequest) (model.BackendName, error) {
+	if s.qualityAwareEnabled() {
 		return s.reserveQualityAware(pool, request)
 	}
 	return s.reserveScheduled(pool, request)
@@ -3150,30 +3207,17 @@ func hasFallbackBackend(pool model.PoolConfig) bool {
 	return false
 }
 
-// fallbackBackends preserves the cloud fallback lane and includes any other
-// configured non-ARC backend after it, so custom backends are not lost.
+// fallbackBackends keeps each configured target other than ARC.
 func fallbackBackends(pool model.PoolConfig) model.PoolConfig {
-	filtered := pool
-	filtered.Backends = make(map[model.BackendName]model.BackendConfig)
-	for name, cfg := range pool.Backends {
-		if isCloudFallback(name) {
-			filtered.Backends[name] = cfg
-		}
-	}
-	for name, cfg := range pool.Backends {
-		if name != model.BackendARC && !isCloudFallback(name) {
-			filtered.Backends[name] = cfg
-		}
-	}
-	return filtered
+	return withoutBackend(pool, model.BackendARC)
 }
 
-// localBackends keeps enabled, healthy non-cloud backends other than ARC.
+// localBackends keeps the eligible non-cloud targets.
 func localBackends(pool model.PoolConfig) model.PoolConfig {
 	filtered := pool
 	filtered.Backends = make(map[model.BackendName]model.BackendConfig)
 	for name, cfg := range pool.Backends {
-		if name != model.BackendARC && !isCloudFallback(name) && cfg.Enabled && cfg.Healthy && cfg.MaxRunners > 0 {
+		if !isCloudFallback(name) && cfg.Enabled && cfg.Healthy && cfg.MaxRunners > 0 {
 			filtered.Backends[name] = cfg
 		}
 	}
@@ -3203,7 +3247,8 @@ func localReservationFallback(pool model.PoolConfig, rejected model.BackendName)
 func isCloudFallback(name model.BackendName) bool {
 	switch name {
 	case model.BackendAzureVM, model.BackendAzureFunctions, model.BackendEC2,
-		model.BackendGCE, model.BackendCloudRun, model.BackendLambda, model.BackendCodeBuild:
+		model.BackendGCE, model.BackendCloudRun, model.BackendLambda, model.BackendCodeBuild,
+		model.BackendAzureContainerAppsJobs, model.BackendGCPCloudBuild:
 		return true
 	default:
 		return false

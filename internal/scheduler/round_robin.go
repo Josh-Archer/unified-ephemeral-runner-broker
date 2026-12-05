@@ -79,7 +79,10 @@ func orderedBackends(pool model.PoolConfig) []model.BackendName {
 		if candidates[i].cost != candidates[j].cost {
 			return candidates[i].cost < candidates[j].cost
 		}
-		return candidates[i].order < candidates[j].order
+		if candidates[i].order != candidates[j].order {
+			return candidates[i].order < candidates[j].order
+		}
+		return candidates[i].name < candidates[j].name
 	})
 
 	result := make([]model.BackendName, 0, len(candidates))

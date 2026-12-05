@@ -481,17 +481,15 @@ and [docs/observability.md](docs/observability.md).
 
 ### ARC-First Routing
 
-Unpinned allocation requests prefer the ARC backend on the local cluster
-whenever it is available. If ARC is unhealthy or unavailable, or has no free
-capacity, the broker can use the configured cloud backends (`azure-vm`,
-`azure-functions`, `ec2`, `gce`, `cloud-run`, `lambda`, and `codebuild`). When ARC is saturated,
+In pools with `routingMode: overflow`, unpinned allocations prefer the ARC
+backend on the local cluster. If ARC is unavailable, the broker tries other
+eligible local backends before cloud. When ARC is saturated,
 the broker waits briefly for capacity before falling back. The wait defaults to
 2 seconds with a 100 millisecond polling interval; fallback events are logged
 with an `arc_fallback` reason. `fallback_reason=unhealthy` means ARC itself is marked
 unhealthy; `filtered-by-policy` means ARC is healthy but an admission, tier,
 live-capacity or budget filter removed it. `fallback_to` is `cloud` only when a
-cloud backend is in the fallback set, otherwise `local`. Other configured non-ARC backends are also eligible
-after the listed cloud backends.
+cloud backend is in the fallback set. Otherwise it is `local`.
 
 ```yaml
 broker:
@@ -814,44 +812,44 @@ A pool can set `webhookJobTimeout` (for example `6h`) for jobs received through 
 
 Workflows then use `runs-on: [self-hosted, uecb-full]` in every repository, with the webhook set on each repository (or a GitHub App) for **Workflow jobs**. Add a size label to ask for a different pod shape, for example `runs-on: [self-hosted, uecb-full, size-large]`.
 
-## Scheduler Configuration
+## Pool Routing Configuration
 
-```mermaid
-graph LR
-    Req[Allocation Request] --> Cap[Capability Filter]
-    Cap -- "Eligible Backends" --> FS{Fair Share?}
-    FS -- "Yes" --> FSL[Fair Share Logic]
-    FSL --> Sched[Scheduler RR/WRR]
-    FS -- "No" --> Sched
-    Sched --> BE[Selected Backend]
-```
+Set `pools[].routingMode` to choose how the broker places unpinned allocations after applying backend eligibility and capacity checks.
 
-Each pool selects its scheduler with `pools[].scheduler`.
+| `routingMode` | Behavior |
+|---|---|
+| `overflow` (default) | Prefer ARC, then other local backends. Use cloud capacity once the local lanes are full or unavailable. `broker.arcFirst.saturationWait` controls the grace period for saturated ARC. Existing `scheduler` and `qualityAware` settings still rank candidates within a lane. |
+| `round-robin` | Rotate through eligible backends that have free slots. Each backend gets one turn per cycle. |
+| `percentage` | Rotate through eligible backends with `pools[].backends.<name>.weight` turns per cycle. Omitted weights or `0` count as one turn. Positive weights can range from 1 to 100. |
 
-- `round-robin` is the default and ignores backend weights.
-- `weighted-round-robin` uses `pools[].backends.<name>.weight`.
-- Omitted or non-positive weights are treated as `1`.
-
-Example:
+For example, add the following routing fields to a pool with ARC and CodeBuild to reserve 75% of allocations on ARC and 25% on CodeBuild when both stay eligible and have free slots.
 
 ```yaml
 pools:
   - name: lite
-    scheduler: weighted-round-robin
+    routingMode: percentage
     backends:
       arc:
         enabled: true
+        healthy: true
         maxRunners: 2
         weight: 3
       codebuild:
         enabled: true
+        healthy: true
         maxRunners: 3
         weight: 1
 ```
 
-`lambda` remains backward-compatible with older pinned requests: if the real `lambda` backend is disabled for a pool but `codebuild` is enabled, the broker treats a pinned `lambda` request as `codebuild`.
+Every complete weighted cycle matches the configured ratio exactly. For a partial cycle, the error per backend is less than the total effective weight in allocation counts. The 3:1 split is within one percentage point over at least 400 unpinned allocations on one broker with stable eligibility, free capacity, and successful provisioning. The rotation cursor is per pool and per broker process. Saturation, policy filters, provisioning retries, and restarts can change the observed split.
 
-Rollback is just a config change: set `scheduler` back to `round-robin` for the pool and redeploy. Leaving `weight` values in place is safe because the default scheduler ignores them.
+Both rotation modes use the scheduler ring in place of warm-backend preference, quality ranking, and fair-share load scoring. They retain explicit pins, tenant quotas, priority-based capacity reserves, and the ability to claim a warm runner on the selected backend. The `scheduler` field remains available under `overflow` for round-robin, weighted-round-robin, or priority fair-share scheduling within a lane.
+
+Prometheus exposes `uecb_pool_routing_mode{pool,mode}` as a gauge with value 1 for the active mode. Each backend in the allocation failure capacity matrix includes `routing_mode`.
+
+`hostedOverflow` controls GitHub-hosted overflow separately. Its GitHub Actions minutes check gates that hosted fallback. Pool routing selects among the broker's configured backends.
+
+`lambda` remains backward-compatible with older pinned requests: if the real `lambda` backend is disabled for a pool but `codebuild` is enabled, the broker treats a pinned `lambda` request as `codebuild`.
 
 ## Tier-Aware Routing
 

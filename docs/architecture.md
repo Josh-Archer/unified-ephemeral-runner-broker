@@ -256,11 +256,9 @@ when no backend can run the allocation.
 
 ## Default Scheduling
 
-Within a selected pool, backends use `round-robin` across healthy backends with available slots.
+The default pool `routingMode` is `overflow`. Unpinned requests prefer ARC and other local backends before cloud capacity. Pools can set `round-robin` for equal turns or `percentage` for turns proportional to each backend's configured `weight`. See the [pool routing configuration](../README.md#pool-routing-configuration) for the eligibility and distribution rules.
 
-Pools can opt into `weighted-round-robin` instead. Backend weights are configured per pool and affect selection when that scheduler is enabled.
-
-Pools can also enable `fairShare`. Fair-share **composes** with the pool backend scheduler rather than replacing it:
+Fair-share quota and priority capacity checks apply under all routing modes. The load-based ranking and scheduler tie-break below apply within an overflow lane.
 
 1. Optional per-tenant `fairShare.quotas` reject over-quota tenants before backend pick (`tenant` is typically a repo or workflow label).
 2. Optional `fairShare.softReserves` hold per-backend slots for higher-weight priority classes / lanes (`deploy` > `pr` > `smoke`). Lower lanes see `effectiveMax = maxRunners - sum(higher softReserves)` so concurrent low-priority load cannot fill shared capacity and block high-priority within policy. Higher lanes still see the full `maxRunners` budget.
