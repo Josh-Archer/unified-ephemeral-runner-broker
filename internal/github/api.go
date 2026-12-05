@@ -192,6 +192,12 @@ func (c *Client) DeleteRunner(ctx context.Context, scope model.GitHubScope, runn
 
 // WorkflowRun is what the broker needs to know about who a run is for.
 type WorkflowRun struct {
+	ID         int64
+	Path       string
+	Event      string
+	HeadBranch string
+	HeadSHA    string
+	RunAttempt int
 	// HeadRepository is where the run's code comes from; for a pull request
 	// from a fork it differs from the run's repository.
 	HeadRepository string
@@ -203,12 +209,17 @@ type WorkflowRun struct {
 
 // WorkflowJob is the queued-job subset needed by the broker reconciler.
 type WorkflowJob struct {
-	ID        int64     `json:"id"`
-	RunID     int64     `json:"run_id"`
-	Status    string    `json:"status"`
-	Labels    []string  `json:"labels"`
-	CreatedAt time.Time `json:"created_at"`
-	StartedAt time.Time `json:"started_at"`
+	CheckRunURL string    `json:"check_run_url"`
+	Name        string    `json:"name"`
+	HeadBranch  string    `json:"head_branch"`
+	HeadSHA     string    `json:"head_sha"`
+	RunAttempt  int       `json:"run_attempt"`
+	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
+	Status      string    `json:"status"`
+	Labels      []string  `json:"labels"`
+	CreatedAt   time.Time `json:"created_at"`
+	StartedAt   time.Time `json:"started_at"`
 }
 
 // ListRepositories returns repositories visible to the configured owner or
@@ -505,6 +516,12 @@ func (c *Client) GetWorkflowRun(ctx context.Context, repository string, runID in
 		Login string `json:"login"`
 	}
 	var out struct {
+		ID             int64  `json:"id"`
+		Path           string `json:"path"`
+		Event          string `json:"event"`
+		HeadBranch     string `json:"head_branch"`
+		HeadSHA        string `json:"head_sha"`
+		RunAttempt     int    `json:"run_attempt"`
 		HeadRepository *struct {
 			FullName string `json:"full_name"`
 		} `json:"head_repository"`
@@ -518,7 +535,10 @@ func (c *Client) GetWorkflowRun(ctx context.Context, repository string, runID in
 	if out.HeadRepository == nil || strings.TrimSpace(out.HeadRepository.FullName) == "" {
 		return WorkflowRun{}, errors.New("get workflow run: no head_repository")
 	}
-	run := WorkflowRun{HeadRepository: out.HeadRepository.FullName}
+	run := WorkflowRun{
+		ID: out.ID, Path: out.Path, Event: out.Event, HeadBranch: out.HeadBranch,
+		HeadSHA: out.HeadSHA, RunAttempt: out.RunAttempt, HeadRepository: out.HeadRepository.FullName,
+	}
 	if out.Actor != nil {
 		run.Actor = out.Actor.Login
 	}
@@ -526,6 +546,31 @@ func (c *Client) GetWorkflowRun(ctx context.Context, repository string, runID in
 		run.TriggeringActor = out.TriggeringActor.Login
 	}
 	return run, nil
+}
+
+// WorkflowBranch is the current branch identity returned by GitHub.
+type WorkflowBranch struct {
+	Name      string `json:"name"`
+	Protected bool   `json:"protected"`
+	Commit    struct {
+		SHA string `json:"sha"`
+	} `json:"commit"`
+}
+
+// GetWorkflowBranch reads trusted branch metadata independently of the event.
+func (c *Client) GetWorkflowBranch(ctx context.Context, repository, branch string) (WorkflowBranch, error) {
+	base, err := repositoryPath(repository)
+	if err != nil {
+		return WorkflowBranch{}, err
+	}
+	if strings.TrimSpace(branch) == "" {
+		return WorkflowBranch{}, errors.New("workflow branch is required")
+	}
+	var out WorkflowBranch
+	if err := c.do(ctx, http.MethodGet, base+"/branches/"+url.PathEscape(branch), nil, &out, http.StatusOK); err != nil {
+		return WorkflowBranch{}, fmt.Errorf("get workflow branch: %w", err)
+	}
+	return out, nil
 }
 
 // WorkflowRunHeadRepository returns the repository a workflow run's code

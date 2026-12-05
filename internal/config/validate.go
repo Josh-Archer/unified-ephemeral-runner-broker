@@ -971,6 +971,9 @@ func validateWebhookLabels(cfg model.BrokerConfig) error {
 	seen := map[string]model.PoolName{}
 	enabled := false
 	for _, pool := range cfg.Pools {
+		if err := validateWebhookWorkflowTrust(pool, cfg.GitHub.Scope); err != nil {
+			return err
+		}
 		if pool.WebhookJobTimeout < 0 {
 			return fmt.Errorf("pools[%s].webhookJobTimeout must not be negative", pool.Name)
 		}
@@ -1011,6 +1014,64 @@ func validateWebhookLabels(cfg model.BrokerConfig) error {
 	gh := cfg.Broker.GitHubWebhook
 	if strings.TrimSpace(gh.Secret) == "" && strings.TrimSpace(gh.SecretRef) == "" {
 		return fmt.Errorf("broker.githubWebhook requires secret or secretRef when pools[].webhookLabels is set")
+	}
+	return nil
+}
+
+var exactWorkflowPath = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(yml|yaml)$`)
+var exactWorkflowRepository = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+func validateWebhookWorkflowTrust(pool model.PoolConfig, scope model.GitHubScope) error {
+	trust := pool.WebhookWorkflowTrust
+	if trust == nil {
+		return nil
+	}
+	invalid := func(detail string) error {
+		return fmt.Errorf("pools[%s].webhookWorkflowTrust %s", pool.Name, detail)
+	}
+	if len(pool.WebhookLabels) == 0 || len(trust.Rules) == 0 {
+		return invalid("requires webhookLabels and at least one exact rule")
+	}
+	if pool.ScaleSet.Name != "" || pool.ScaleSet.ID != 0 || pool.HostedOverflow != nil {
+		return invalid("cannot be combined with scale-set or hosted overflow routing")
+	}
+	for _, backend := range pool.Backends {
+		if backend.WarmMin != 0 || backend.WarmMax != 0 || backend.WarmSchedule != nil {
+			return invalid("requires cold-only backends")
+		}
+	}
+	cloud := pool.Backends[model.BackendCloudRun]
+	if cloud.Enabled && pool.EffectiveRoutingMode() != model.RoutingOverflow {
+		return invalid("requires local-first overflow routing for Cloud Run")
+	}
+	if cloud.Enabled && cloud.Registration != model.RunnerRegistrationJIT {
+		return invalid("requires JIT registration on Cloud Run")
+	}
+	allowed := map[string]bool{}
+	for _, repo := range pool.WebhookRepositories {
+		if cloud.Enabled {
+			resolved, err := scope.ForRepository(repo)
+			if err != nil || resolved.Type != model.GitHubScopeRepository || !strings.EqualFold(resolved.Owner+"/"+resolved.Repository, repo) {
+				return invalid("requires Cloud Run registration on each requesting repository")
+			}
+		}
+		if !exactWorkflowRepository.MatchString(repo) {
+			return invalid("requires an exact webhookRepositories allowlist")
+		}
+		allowed[strings.ToLower(repo)] = true
+	}
+	seen := map[model.WebhookWorkflowRule]bool{}
+	for _, rule := range trust.Rules {
+		if !allowed[strings.ToLower(rule.Repository)] || !exactWorkflowPath.MatchString(rule.Path) ||
+			rule.Job == "" || strings.TrimSpace(rule.Job) != rule.Job ||
+			(rule.Event != "push" && rule.Event != "workflow_dispatch") {
+			return invalid("rule requires an allowlisted repository, exact workflow path/job name, and push or workflow_dispatch event")
+		}
+		rule.Repository = strings.ToLower(rule.Repository)
+		if seen[rule] {
+			return invalid("has a duplicate rule")
+		}
+		seen[rule] = true
 	}
 	return nil
 }

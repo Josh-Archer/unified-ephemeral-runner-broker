@@ -67,6 +67,28 @@ class EntrypointTests(unittest.TestCase):
                 self.assertNotIn("credential-value", completed.stderr)
                 self.assertFalse(self.dump.exists())
 
+    def test_rejects_partial_mixed_and_unsupported_bound_registration(self):
+        correct = "04b4df55-e6b5-57e2-9d48-c1a2faa34219"
+        for values in (
+            {"UECB_BOUND_JIT_CONFIG": JIT},
+            {"UECB_EXPECTED_JOB_ID": correct},
+            {"UECB_EXPECTED_JOB_ID": "invalid", "UECB_BOUND_JIT_CONFIG": JIT},
+            {"UECB_EXPECTED_JOB_ID": correct, "UECB_BOUND_JIT_CONFIG": JIT, "UECB_JIT_CONFIG": JIT},
+            {"UECB_EXPECTED_JOB_ID": correct, "UECB_BOUND_JIT_CONFIG": JIT, "RUNNER_VERSION": "old"},
+        ):
+            with self.subTest(keys=sorted(values)):
+                completed = self._run(**values)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertFalse(self.dump.exists())
+                self.assertNotIn(JIT, completed.stdout + completed.stderr)
+
+    def test_provider_execution_identifiers_reach_listener(self):
+        markers = {"CLOUD_RUN_JOB": "example", "CLOUD_RUN_EXECUTION": "example-001", "UECB_PROVIDER": "cloud-run"}
+        completed = self._run(UECB_JIT_CONFIG=JIT, **markers)
+        self.assertEqual(completed.returncode, 0)
+        actual = self._runner_environment()
+        self.assertEqual({key: actual[key] for key in markers}, markers)
+
     def test_requires_a_jit_config(self):
         completed = self._run()
 

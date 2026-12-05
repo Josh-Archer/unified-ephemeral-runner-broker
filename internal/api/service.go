@@ -803,6 +803,9 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		return model.AllocationStatus{}, err
 	}
 	resultPool = pool.Name
+	if pool.WebhookWorkflowTrust != nil && !trustedWorkflowJobFromContext(ctx, pool.Name, request) {
+		return model.AllocationStatus{}, errors.New("pool requires an admitted trusted webhook job")
+	}
 	// Recheck at the allocator boundary, including persisted pre-policy demand.
 	if err := authorizeAPIWorkflowAdmission(ctx, pool, s.now()); err != nil {
 		return model.AllocationStatus{}, err
@@ -1472,7 +1475,11 @@ func (s *Service) saveReservedAllocation(allocation model.AllocationStatus, pool
 }
 
 func (s *Service) queueAllocation(ctx context.Context, request model.AllocationRequest, pool model.PoolName, selected model.BackendName, cause error, existing model.AllocationStatus) (model.AllocationStatus, bool) {
-	if configured, err := s.resolvePool(pool); err == nil && configured.APIWorkflowAdmission != nil {
+	if pool == "" {
+		pool = request.Pool
+	}
+	if configured, err := s.resolvePool(pool); err == nil && (configured.WebhookWorkflowTrust != nil || configured.APIWorkflowAdmission != nil) {
+		// A retry must acquire a fresh admission through its original entry point.
 		return model.AllocationStatus{}, false
 	}
 	capacityWait := workflowCapacityError(request, cause)
@@ -1487,9 +1494,6 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 	timeout := request.JobTimeout
 	if timeout <= 0 {
 		timeout = s.cfg.Broker.DefaultJobTimeout
-	}
-	if pool == "" {
-		pool = request.Pool
 	}
 	status := existing
 	if status.ID == "" {
