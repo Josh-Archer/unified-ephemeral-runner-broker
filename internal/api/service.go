@@ -1456,6 +1456,12 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 		status.CorrelationID = correlationIDFromContext(ctx)
 		status.ExpiresAt = now.Add(timeout)
 	}
+	// A capacity wait has to record when it started. Hosted overflow ignores a
+	// zero CreatedAt so a missing timestamp cannot look infinitely old, which
+	// would also hide this pending allocation from the saturateAfter check.
+	if status.CreatedAt.IsZero() && capacityWait {
+		status.CreatedAt = now
+	}
 	status.Pool = pool
 	status.SelectedBackend = selected
 	status.Tenant = request.Tenant
@@ -3606,6 +3612,9 @@ func queueableError(err error) bool {
 	if errors.Is(err, scheduler.ErrNoCapacity) {
 		return false
 	}
+	if errors.Is(err, ErrBackendTierBlocked) {
+		return false
+	}
 	if backend.IsCapacityExhausted(err) {
 		return false
 	}
@@ -3627,6 +3636,9 @@ func queueableError(err error) bool {
 func queueReason(err error) string {
 	if errors.Is(err, scheduler.ErrNoCapacity) {
 		return "no-capacity"
+	}
+	if errors.Is(err, ErrBackendTierBlocked) {
+		return "tier-blocked"
 	}
 	if errors.Is(err, ErrBackendLiveCapacity) || backend.IsCapacityExhausted(err) {
 		return "live-capacity"
