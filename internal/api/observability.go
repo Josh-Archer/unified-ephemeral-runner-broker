@@ -167,6 +167,7 @@ type PrometheusObserver struct {
 	cancellations              *prometheus.CounterVec
 	queueDepth                 *prometheus.GaugeVec
 	capacityUtilization        *prometheus.GaugeVec
+	poolRoutingMode            *prometheus.GaugeVec
 	circuitState               *prometheus.GaugeVec
 	circuitTransitions         *prometheus.CounterVec
 	admissionRejections        *prometheus.CounterVec
@@ -250,6 +251,10 @@ func NewPrometheusObserver(_ prometheus.Registerer) *PrometheusObserver {
 			Name: "uecb_capacity_utilization_ratio",
 			Help: "Active allocations divided by configured backend capacity.",
 		}, []string{"pool", "backend"}),
+		poolRoutingMode: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "uecb_pool_routing_mode",
+			Help: "Configured routing mode for a pool. A value of 1 marks the active mode.",
+		}, []string{"pool", "mode"}),
 		circuitState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "uecb_backend_circuit_state",
 			Help: "Runtime backend circuit state. A value of 1 marks the active state for a pool/backend.",
@@ -394,6 +399,7 @@ func (o *PrometheusObserver) Register(registerer prometheus.Registerer) error {
 		o.cancellations,
 		o.queueDepth,
 		o.capacityUtilization,
+		o.poolRoutingMode,
 		o.circuitState,
 		o.circuitTransitions,
 		o.admissionRejections,
@@ -738,6 +744,7 @@ func (o *PrometheusObserver) ObserveActiveAllocations(statuses []model.Allocatio
 
 func (o *PrometheusObserver) ObserveCapacity(cfg model.BrokerConfig, statuses []model.AllocationStatus) {
 	o.capacityUtilization.Reset()
+	o.poolRoutingMode.Reset()
 	active := map[model.PoolName]map[model.BackendName]int{}
 	for _, status := range statuses {
 		if status.State != model.StateReady && status.State != model.StateReserved {
@@ -749,6 +756,7 @@ func (o *PrometheusObserver) ObserveCapacity(cfg model.BrokerConfig, statuses []
 		active[status.Pool][status.SelectedBackend]++
 	}
 	for _, pool := range cfg.Pools {
+		o.poolRoutingMode.WithLabelValues(string(pool.Name), string(pool.EffectiveRoutingMode())).Set(1)
 		for name, backend := range pool.Backends {
 			if !backend.Enabled || backend.MaxRunners <= 0 {
 				continue

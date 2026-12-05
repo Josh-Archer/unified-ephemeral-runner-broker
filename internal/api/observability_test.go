@@ -266,6 +266,27 @@ func TestPrometheusObserverAllocationMetrics(t *testing.T) {
 	))
 }
 
+func TestPrometheusObserverPoolRoutingMode(t *testing.T) {
+	obs, reg := newRegisteredObserver(t)
+	cfg := model.BrokerConfig{Pools: []model.PoolConfig{
+		{Name: model.PoolLite},
+		{Name: model.PoolFull, RoutingMode: model.RoutingPercentage},
+	}}
+	obs.ObserveCapacity(cfg, nil)
+	const metric = "uecb_pool_routing_mode"
+	const help = "Configured routing mode for a pool. A value of 1 marks the active mode."
+	compareRegistered(t, reg, obs.poolRoutingMode, metric, expectFamily(metric, help, "gauge",
+		metricSeries{`mode="overflow",pool="lite"`, 1},
+		metricSeries{`mode="percentage",pool="full"`, 1},
+	))
+
+	cfg.Pools = []model.PoolConfig{{Name: model.PoolFull, RoutingMode: model.RoutingRoundRobin}}
+	obs.ObserveCapacity(cfg, nil)
+	compareRegistered(t, reg, obs.poolRoutingMode, metric, expectFamily(metric, help, "gauge",
+		metricSeries{`mode="round-robin",pool="full"`, 1},
+	))
+}
+
 func TestPrometheusObserverCapacityResetsMissingSeries(t *testing.T) {
 	obs, reg := newRegisteredObserver(t)
 	obs.ObserveCapacity(model.BrokerConfig{Pools: []model.PoolConfig{
