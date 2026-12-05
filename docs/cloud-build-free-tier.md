@@ -77,7 +77,11 @@ activation disabled unless egress and this credential boundary can be proved
 without adding paid storage, logging or secret services.
 
 The offline fixed-image adapter now pairs the lifecycle with the reviewed
-account window and durable one-shot claim. After a lost create acknowledgement,
+account window and durable one-shot claim. Before making that claim it
+reads the exact project's current payer from
+[Cloud Billing](https://docs.cloud.google.com/billing/docs/reference/rest/v1/projects/getBillingInfo)
+and rejects disabled or mismatched billing. This point-in-time read does not
+prove payer history, eligibility, or available free tier. After a lost create acknowledgement,
 a separate read-only observer requires a unique attempt match and verifies it
 with an exact build GET. Observation never settles or releases the full hold.
 Neither this positive provider receipt nor a terminal status authorizes a
