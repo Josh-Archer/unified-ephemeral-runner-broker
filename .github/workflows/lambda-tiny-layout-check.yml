@@ -1,0 +1,43 @@
+name: Lambda Tiny layout check
+
+on:
+  pull_request:
+    paths:
+      - 'examples/lambda-tiny/**'
+      - '.github/workflows/lambda-tiny-layout-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  immutable-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test layout and bootstrap contracts
+        run: python3 -m unittest discover -s examples/lambda-tiny -p 'test_*.py'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Compose Dockerfile from reviewed repository source
+        run: |
+          { cat Dockerfile.lambda; printf '\n'; cat examples/lambda-tiny/Dockerfile; } > "$RUNNER_TEMP/Dockerfile.lambda-tiny"
+      - name: Build locally without publishing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ${{ runner.temp }}/Dockerfile.lambda-tiny
+          platforms: linux/amd64
+          tags: local/uecb-lambda-tiny:qa
+          load: true
+          push: false
+          provenance: false
+      - name: Verify the real image with capped scratch and no network
+        run: |
+          docker run --rm --pull=never --platform linux/amd64 --network none --read-only \
+            --memory 1024m --cpus 0.6 --user 1000:1000 --cap-drop ALL \
+            --security-opt no-new-privileges --ulimit core=0:0 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=512000000,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/examples/lambda-tiny,dst=/fixture,readonly" \
+            --entrypoint /usr/bin/python3 local/uecb-lambda-tiny:qa -B /fixture/verify_image.py

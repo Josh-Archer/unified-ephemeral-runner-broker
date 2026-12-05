@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -207,6 +208,10 @@ func (a *backendAdmission) filter(pool model.PoolConfig, request model.Allocatio
 }
 
 func (a *backendAdmission) allow(pool model.PoolName, name model.BackendName, cfg model.BackendConfig, now time.Time, warm bool, consume bool) backendAdmissionDecision {
+	group := cfg.RateLimit.RollingDayStartGroup
+	if group != "" && (warm || cfg.RateLimit.RollingDayStarts <= 0 || cfg.Driver != "" || !model.IsServerlessBackend(name)) {
+		return backendAdmissionDecision{Allowed: false, Reason: "rate-limited", State: circuitStateClosed}
+	}
 	if consume {
 		// Refresh shared admission state before consuming permits / half-open slots.
 		a.reloadShared()
@@ -218,7 +223,30 @@ func (a *backendAdmission) allow(pool model.PoolName, name model.BackendName, cf
 		}
 	}
 	if !warm && cfg.RateLimit.Enabled {
-		return a.rateLimitDecision(pool, name, cfg.RateLimit, now, consume)
+		decision := a.rateLimitDecision(pool, name, cfg.RateLimit, now, consume)
+		if !decision.Allowed {
+			return decision
+		}
+	}
+	if !warm && cfg.RateLimit.RollingDayStarts != 0 {
+		// A backend without the durable reservation contract must never launch.
+		ledger, ok := a.shared.(interface {
+			AdmitRollingDayStart(string, int, time.Time, bool) (bool, error)
+		})
+		if !ok || cfg.RateLimit.RollingDayStarts < 0 {
+			return backendAdmissionDecision{Allowed: false, Reason: "rate-limited", State: circuitStateClosed}
+		}
+		key := store.AdmissionKey(pool, name)
+		if group != "" {
+			// No slash is possible here, so this namespace cannot collide with
+			// the legacy pool/backend keys, even if a pool name contains a slash.
+			key = "rolling-day-group:" + base64.RawURLEncoding.EncodeToString([]byte(pool)) + ":" + base64.RawURLEncoding.EncodeToString([]byte(group))
+		}
+		allowed, err := ledger.AdmitRollingDayStart(key, cfg.RateLimit.RollingDayStarts, now, consume)
+		if err != nil || !allowed {
+			// The existing rate-limit fallback keeps other backends eligible.
+			return backendAdmissionDecision{Allowed: false, Reason: "rate-limited", State: circuitStateClosed}
+		}
 	}
 	return backendAdmissionDecision{Allowed: true, State: circuitStateClosed}
 }
