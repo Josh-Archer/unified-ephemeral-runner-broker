@@ -61,3 +61,13 @@ func TestTrustedCloudRequiresJITOnEachRequestingRepo(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustedCloudRejectsRotatingAndWeightedSelection(t *testing.T) {
+	for _, mode := range []model.RoutingMode{"", model.RoutingOverflow, model.RoutingPercentage, model.RoutingRoundRobin} {
+		p := model.PoolConfig{RoutingMode: mode, WebhookLabels: []string{"sample"}, WebhookRepositories: []string{"sample/service"}, WebhookWorkflowTrust: &model.WebhookWorkflowTrust{Rules: []model.WebhookWorkflowRule{{Repository: "sample/service", Path: ".github/workflows/check.yml", Job: "Test", Event: "push"}}}, Backends: map[model.BackendName]model.BackendConfig{model.BackendCloudRun: {Enabled: true, Registration: model.RunnerRegistrationJIT}}}
+		err := validateWebhookWorkflowTrust(p, model.GitHubScope{Type: model.GitHubScopeOwner, Owner: "sample"})
+		if wantErr := mode != model.RoutingOverflow && mode != ""; (err != nil) != wantErr {
+			t.Fatalf("routing mode %q: unexpected validation result %v", mode, err)
+		}
+	}
+}

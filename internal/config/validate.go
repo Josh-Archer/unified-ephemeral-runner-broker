@@ -1038,6 +1038,9 @@ func validateWebhookWorkflowTrust(pool model.PoolConfig, scope model.GitHubScope
 		}
 	}
 	cloud := pool.Backends[model.BackendCloudRun]
+	if cloud.Enabled && pool.EffectiveRoutingMode() != model.RoutingOverflow {
+		return invalid("requires local-first overflow routing for Cloud Run")
+	}
 	if cloud.Enabled && cloud.Registration != model.RunnerRegistrationJIT {
 		return invalid("requires JIT registration on Cloud Run")
 	}
