@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -171,6 +172,148 @@ class LambdaHandlerTests(unittest.TestCase):
 
         handler.time.sleep(1.5)
         self.assertFalse(marker.exists())
+
+
+SECRET_SENTINEL = "super-secret-material-266"
+SCHEMA_WORDS = ("app_id", "installation_id", "private_key")
+
+
+def _openssl_private_key(*args):
+    completed = subprocess.run(
+        ["openssl", "genpkey", *args],
+        capture_output=True,
+        check=True,
+    )
+    return completed.stdout.decode()
+
+
+class GitHubAppSecretTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pkcs8 = _openssl_private_key("-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")
+        traditional = subprocess.run(
+            ["openssl", "pkey", "-traditional"],
+            input=cls.pkcs8.encode(),
+            capture_output=True,
+            check=True,
+        )
+        cls.pkcs1 = traditional.stdout.decode()
+        cls.ec = _openssl_private_key("-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+
+    def _document(self, **overrides):
+        fields = {
+            "app_id": "12345",
+            "installation_id": "67890",
+            "private_key": self.pkcs8,
+            "note": SECRET_SENTINEL,
+        }
+        for key, value in overrides.items():
+            if value is None:
+                fields.pop(key, None)
+            else:
+                fields[key] = value
+        return json.dumps(fields)
+
+    def _assert_rejected(self, payload, *forbidden):
+        with self.assertLogs(handler.logger, level="INFO") as logs:
+            with self.assertRaises(RuntimeError) as raised:
+                handler._github_app_credentials(payload)
+
+        rendered = "\n".join(
+            (str(raised.exception), repr(raised.exception), traceback.format_exc(), *logs.output)
+        )
+        self.assertEqual(str(raised.exception), handler._GITHUB_APP_SECRET_ERROR)
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertIsNone(raised.exception.__context__)
+        for secret in (SECRET_SENTINEL, *forbidden, *SCHEMA_WORDS):
+            self.assertNotIn(secret, rendered)
+        self.assertEqual(
+            [json.loads(record.getMessage()) for record in logs.records],
+            [{"event": "github_app_secret_rejected"}],
+        )
+        frame = raised.exception.__traceback__
+        while frame is not None:
+            if frame.tb_frame.f_code.co_filename == str(HANDLER_PATH):
+                for value in frame.tb_frame.f_locals.values():
+                    self.assertNotIn(SECRET_SENTINEL, repr(value))
+                    for secret in forbidden:
+                        self.assertNotIn(secret, repr(value))
+            frame = frame.tb_next
+
+    def test_valid_secrets_return_credentials_without_logging(self):
+        cases = {
+            "pkcs8": (self.pkcs8, self.pkcs8.strip()),
+            "pkcs1": (self.pkcs1, self.pkcs1.strip()),
+            "surrounding whitespace": (f"\n{self.pkcs8.strip()}\n", self.pkcs8.strip()),
+            "windows newlines": (
+                self.pkcs8.strip().replace("\n", "\r\n") + "\r\n",
+                self.pkcs8.strip(),
+            ),
+        }
+        for name, (private_key, expected) in cases.items():
+            with self.subTest(name=name):
+                payload = json.dumps(
+                    {
+                        "app_id": 12345,
+                        "installation_id": " 67890 ",
+                        "private_key": private_key,
+                        "ignored": SECRET_SENTINEL,
+                    }
+                )
+                with self.assertNoLogs(handler.logger, level="DEBUG"):
+                    app_id, installation_id, key = handler._github_app_credentials(payload)
+
+                self.assertEqual((app_id, installation_id), ("12345", "67890"))
+                self.assertEqual(key, expected)
+                self.assertNotIn(SECRET_SENTINEL, key)
+
+    def test_missing_fields_are_rejected_without_disclosure(self):
+        cases = (
+            ("empty object", {"app_id": None, "installation_id": None, "private_key": None}),
+            ("missing app id", {"app_id": None}),
+            ("missing installation id", {"installation_id": None}),
+            ("missing private key", {"private_key": None}),
+            ("blank ids", {"app_id": " ", "installation_id": "\t"}),
+            ("blank private key", {"private_key": " \n "}),
+        )
+        for name, overrides in cases:
+            with self.subTest(name=name):
+                self._assert_rejected(self._document(**overrides))
+
+    def test_malformed_secrets_are_rejected_without_disclosure(self):
+        marker = self.pkcs8.splitlines()[2]
+        corrupted_lines = self.pkcs8.strip().splitlines()
+        corrupted_lines[2] = "****" + SECRET_SENTINEL
+        payloads = (
+            ("not json", "{not-json " + SECRET_SENTINEL, ()),
+            ("json array", json.dumps([SECRET_SENTINEL]), ()),
+            ("non-numeric app id", self._document(app_id="app-" + SECRET_SENTINEL), ()),
+            ("boolean id", self._document(installation_id=True), ()),
+            ("zero app id", self._document(app_id=0), ()),
+            ("leading zero", self._document(installation_id="067890"), ()),
+            ("float app id", self._document(app_id=12345.0), ()),
+            ("private key object", self._document(private_key={"pem": SECRET_SENTINEL}), ()),
+            ("truncated document", '{"private_key":"' + SECRET_SENTINEL, ()),
+            ("altered pem", self._document(private_key="\n".join(corrupted_lines) + "\n"), (marker,)),
+            ("ec key", self._document(private_key=self.ec), (self.ec.splitlines()[2],)),
+            (
+                "certificate label",
+                self._document(private_key=self.pkcs8.replace("PRIVATE KEY", "CERTIFICATE")),
+                (marker,),
+            ),
+            (
+                "encrypted label",
+                self._document(
+                    private_key=self.pkcs8.replace(
+                        "BEGIN PRIVATE KEY", "BEGIN ENCRYPTED PRIVATE KEY"
+                    ).replace("END PRIVATE KEY", "END ENCRYPTED PRIVATE KEY")
+                ),
+                (marker,),
+            ),
+        )
+        for name, payload, forbidden in payloads:
+            with self.subTest(name=name):
+                self._assert_rejected(payload, *forbidden)
 
 
 if __name__ == "__main__":

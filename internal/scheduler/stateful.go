@@ -17,7 +17,20 @@ func newOrderedScheduler(order func(model.PoolConfig) []model.BackendName) *orde
 	return &orderedScheduler{
 		cursors: map[model.PoolName]int{},
 		active:  map[model.PoolName]map[model.BackendName]int{},
-		order:   order,
+		order: func(pool model.PoolConfig) []model.BackendName {
+			return routingBackends(pool, order)
+		},
+	}
+}
+
+func routingBackends(pool model.PoolConfig, legacyOrder func(model.PoolConfig) []model.BackendName) []model.BackendName {
+	switch pool.EffectiveRoutingMode() {
+	case model.RoutingRoundRobin:
+		return orderedBackends(pool)
+	case model.RoutingPercentage:
+		return weightedBackends(pool)
+	default:
+		return legacyOrder(pool)
 	}
 }
 

@@ -88,6 +88,9 @@ func TestCapacitySnapshotOnAllocationExhaustion(t *testing.T) {
 	}
 
 	arcSnap := allocErr.CapacitySnapshot[string(model.BackendARC)]
+	if arcSnap.RoutingMode != model.RoutingOverflow {
+		t.Fatalf("default routing mode = %q, want overflow", arcSnap.RoutingMode)
+	}
 	if arcSnap.AvailableSlots != 0 || arcSnap.ActiveAllocations != 1 || arcSnap.MaxConcurrency != 1 || arcSnap.Status != "exhausted" {
 		t.Fatalf("unexpected ARC snapshot: %+v", arcSnap)
 	}
@@ -179,6 +182,7 @@ func TestCapacitySnapshotHTTPResponseFormat(t *testing.T) {
 	cfg := config.Default()
 	for i := range cfg.Pools {
 		if cfg.Pools[i].Name == model.PoolLite {
+			cfg.Pools[i].RoutingMode = model.RoutingPercentage
 			cfg.Pools[i].Backends = map[model.BackendName]model.BackendConfig{
 				model.BackendARC: {
 					Enabled:    true,
@@ -240,6 +244,9 @@ func TestCapacitySnapshotHTTPResponseFormat(t *testing.T) {
 		t.Fatalf("expected arc snapshot map, got %T", snapshot["arc"])
 	}
 
+	if arc["routing_mode"] != "percentage" {
+		t.Fatalf("routing_mode = %v, want percentage", arc["routing_mode"])
+	}
 	if arc["status"] != "exhausted" {
 		t.Fatalf("expected status 'exhausted', got %v", arc["status"])
 	}

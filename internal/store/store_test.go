@@ -282,13 +282,17 @@ func TestFileStoreMarkStatePersistFailure(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// Block file writes by making the .tmp path a directory
-	tmpPath := filePath + ".tmp"
+	// Block the record rewrite by making its temp path a directory.
+	recordPath, err := s.allocationRecordPath("alloc-1")
+	if err != nil {
+		t.Fatalf("record path: %v", err)
+	}
+	tmpPath := recordPath + ".tmp"
 	if err := os.Mkdir(tmpPath, 0o755); err != nil {
 		t.Fatalf("mkdir tmp: %v", err)
 	}
 
-	// MarkState should fail and return false when persistLocked fails
+	// MarkState should fail and return false when the record write fails
 	status, ok := s.MarkState("alloc-1", model.StateReady, time.Now(), "failed update")
 	if ok {
 		t.Fatalf("expected MarkState to fail on persist error, got ok=true, status=%+v", status)
@@ -348,13 +352,17 @@ func TestFileStoreCompareAndMarkStatePersistFailure(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// Block file writes
-	tmpPath := filePath + ".tmp"
+	// Block the record rewrite by making its temp path a directory.
+	recordPath, err := s.allocationRecordPath("alloc-cas-1")
+	if err != nil {
+		t.Fatalf("record path: %v", err)
+	}
+	tmpPath := recordPath + ".tmp"
 	if err := os.Mkdir(tmpPath, 0o755); err != nil {
 		t.Fatalf("mkdir tmp: %v", err)
 	}
 
-	// CompareAndMarkState should fail and return false when persistLocked fails
+	// CompareAndMarkState should fail and return false when the record write fails
 	status, ok := s.CompareAndMarkState("alloc-cas-1", model.StateReserved, model.StateReady, time.Now(), "failed write")
 	if ok {
 		t.Fatalf("expected CompareAndMarkState to fail on persist error, got ok=true status=%+v", status)
@@ -414,8 +422,12 @@ func TestFileStoreSaveIfStatePersistFailure(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// Block file writes
-	tmpPath := filePath + ".tmp"
+	// Block the record rewrite by making its temp path a directory.
+	recordPath, err := s.allocationRecordPath("alloc-saveif-1")
+	if err != nil {
+		t.Fatalf("record path: %v", err)
+	}
+	tmpPath := recordPath + ".tmp"
 	if err := os.Mkdir(tmpPath, 0o755); err != nil {
 		t.Fatalf("mkdir tmp: %v", err)
 	}

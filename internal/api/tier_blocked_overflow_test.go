@@ -80,10 +80,10 @@ func (f *overflowGitHub) MonthlyHostedMinutes(context.Context, string, time.Time
 	return 0, errors.New("minutes unused")
 }
 
-// TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips is the local
-// harness for home#6022: a tier-blocked shared-shell-large webhook allocation
-// stays pending, and hosted overflow flips UECB_LARGE_RUNS_ON to ubuntu-latest
-// only after the allocation has waited saturateAfter (2m).
+// TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips checks that a
+// tier-blocked shared-shell-large webhook allocation stays pending, and that
+// hosted overflow flips UECB_LARGE_RUNS_ON to ubuntu-latest only after the
+// allocation has waited saturateAfter (2m).
 func TestTierBlockedSharedShellLargeStaysPendingAndOverflowFlips(t *testing.T) {
 	const (
 		poolName     model.PoolName    = "shared-shell-large"

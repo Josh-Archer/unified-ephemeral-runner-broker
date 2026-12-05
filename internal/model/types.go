@@ -626,7 +626,19 @@ type APIWorkflowAdmissionConfig struct {
 	ExpiresAt   time.Time `yaml:"expiresAt" json:"expiresAt"`
 }
 
+type RoutingMode string
+
+const (
+	RoutingOverflow   RoutingMode = "overflow"
+	RoutingRoundRobin RoutingMode = "round-robin"
+	RoutingPercentage RoutingMode = "percentage"
+)
+
+// MaxPercentageWeight bounds the size of the weighted round-robin ring.
+const MaxPercentageWeight = 100
+
 type PoolConfig struct {
+	RoutingMode          RoutingMode                 `yaml:"routingMode,omitempty" json:"routingMode,omitempty"`
 	APIWorkflowAdmission *APIWorkflowAdmissionConfig `yaml:"apiWorkflowAdmission,omitempty" json:"apiWorkflowAdmission,omitempty"`
 	Name                 PoolName                    `yaml:"name" json:"name"`
 	Labels               []string                    `yaml:"labels" json:"labels"`
@@ -675,6 +687,13 @@ type WebhookWorkflowRule struct {
 	Path       string `yaml:"path" json:"path"`
 	Job        string `yaml:"job" json:"job"`
 	Event      string `yaml:"event" json:"event"`
+}
+
+func (p PoolConfig) EffectiveRoutingMode() RoutingMode {
+	if p.RoutingMode == "" {
+		return RoutingOverflow
+	}
+	return p.RoutingMode
 }
 
 // HostedOverflowBudgetBackend is the tier-routing key that hostedOverflow
