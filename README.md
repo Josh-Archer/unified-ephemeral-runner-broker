@@ -361,7 +361,10 @@ The broker keeps allocation state in memory by default. Supported modes:
 - `memory` — process-local (default). **Development only:** a process restart
   drops every in-flight allocation. Cloud runners keep running until provider
   timeout or workflow finalize, while the new process can over-admit work.
-- `file` — process-local JSON file for single-replica restart recovery
+- `file` — process-local records for single-replica restart recovery. Each
+  allocation is its own JSON file next to `path`, so one change does not
+  rewrite the others. A legacy single-document snapshot at `path` is imported
+  once.
 - `postgres` — shared transactional store for multi-replica HA
 
 ```yaml

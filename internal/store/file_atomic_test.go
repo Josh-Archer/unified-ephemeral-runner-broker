@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,9 +9,9 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
-// home#4206: a crash mid-write left allocations.json full of NUL bytes. A
-// failed persist must leave the previous file intact and parseable, and a
-// successful one must leave no temp file behind.
+// home#4206: a crash mid-write left the state file full of NUL bytes. A failed
+// record write must leave the previous record intact, and a successful one
+// must leave no temp file behind.
 func TestFileStorePersistIsAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "allocations.json")
@@ -23,33 +22,47 @@ func TestFileStorePersistIsAtomic(t *testing.T) {
 	if err := s.Save(model.AllocationStatus{ID: "a1", State: model.StateReady}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+	record, err := s.allocationRecordPath("a1")
+	if err != nil {
+		t.Fatalf("record path: %v", err)
+	}
+	if _, err := os.Stat(record + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temp file left after successful persist: %v", err)
 	}
-	before, err := os.ReadFile(path)
+	before, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 
-	// Make the temp write fail: the target must keep its old contents.
-	if err := os.Mkdir(path+".tmp", 0o755); err != nil {
+	// Block a2's temp file. a1's record must stay byte-for-byte intact.
+	blocked, err := s.allocationRecordPath("a2")
+	if err != nil {
+		t.Fatalf("record path: %v", err)
+	}
+	if err := os.Mkdir(blocked+".tmp", 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := s.Save(model.AllocationStatus{ID: "a2", State: model.StateReady}); err == nil {
 		t.Fatal("Save succeeded with an unwritable temp file")
 	}
-	after, err := os.ReadFile(path)
+	after, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	if !bytes.Equal(before, after) {
-		t.Fatalf("failed persist changed the state file:\nbefore=%s\nafter=%s", before, after)
+		t.Fatalf("failed persist changed the existing record:\nbefore=%s\nafter=%s", before, after)
 	}
-	var snap fileSnapshot
-	if err := json.Unmarshal(after, &snap); err != nil || len(snap.Allocations) != 1 {
-		t.Fatalf("state file not intact: err=%v allocations=%d", err, len(snap.Allocations))
+	reloaded, err := NewFile(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
 	}
-	if err := os.Remove(path + ".tmp"); err != nil {
+	if _, ok := reloaded.Get("a2"); ok {
+		t.Fatal("failed persist published a2")
+	}
+	if got, ok := reloaded.Get("a1"); !ok || got.State != model.StateReady {
+		t.Fatalf("a1 not intact: ok=%v status=%+v", ok, got)
+	}
+	if err := os.Remove(blocked + ".tmp"); err != nil {
 		t.Fatalf("rm: %v", err)
 	}
 
