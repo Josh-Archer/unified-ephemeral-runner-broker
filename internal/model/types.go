@@ -403,11 +403,14 @@ type CircuitBreakerConfig struct {
 type RateLimitConfig struct {
 	// RollingDayStarts counts attempted cold launches across the prior 24 hours.
 	// Zero disables this cap. A positive value requires durable admission.
-	RollingDayStarts int           `yaml:"rollingDayStarts,omitempty" json:"rollingDayStarts,omitempty"`
-	Enabled          bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Permits          int           `yaml:"permits,omitempty" json:"permits,omitempty"`
-	Interval         time.Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
-	Burst            int           `yaml:"burst,omitempty" json:"burst,omitempty"`
+	RollingDayStarts int `yaml:"rollingDayStarts,omitempty" json:"rollingDayStarts,omitempty"`
+	// RollingDayStartGroup shares this cold-launch limit with other cloud
+	// backends declaring the same group and limit in this pool.
+	RollingDayStartGroup string        `yaml:"rollingDayStartGroup,omitempty" json:"rollingDayStartGroup,omitempty"`
+	Enabled              bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Permits              int           `yaml:"permits,omitempty" json:"permits,omitempty"`
+	Interval             time.Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
+	Burst                int           `yaml:"burst,omitempty" json:"burst,omitempty"`
 }
 
 // BudgetConfig is an optional per-backend allocation budget guardrail.
@@ -613,11 +616,22 @@ type FairShareConfig struct {
 	Quotas map[string]int `yaml:"quotas,omitempty" json:"quotas,omitempty"`
 }
 
+// APIWorkflowAdmissionConfig makes a pool cold and available only to an
+// exact signed GitHub Actions workflow_dispatch first attempt on main.
+type APIWorkflowAdmissionConfig struct {
+	Repository  string    `yaml:"repository" json:"repository"`
+	Actor       string    `yaml:"actor" json:"actor"`
+	WorkflowRef string    `yaml:"workflowRef" json:"workflowRef"`
+	SHA         string    `yaml:"sha" json:"sha"`
+	ExpiresAt   time.Time `yaml:"expiresAt" json:"expiresAt"`
+}
+
 type PoolConfig struct {
-	Name      PoolName        `yaml:"name" json:"name"`
-	Labels    []string        `yaml:"labels" json:"labels"`
-	Scheduler string          `yaml:"scheduler" json:"scheduler"`
-	FairShare FairShareConfig `yaml:"fairShare,omitempty" json:"fairShare,omitempty"`
+	APIWorkflowAdmission *APIWorkflowAdmissionConfig `yaml:"apiWorkflowAdmission,omitempty" json:"apiWorkflowAdmission,omitempty"`
+	Name                 PoolName                    `yaml:"name" json:"name"`
+	Labels               []string                    `yaml:"labels" json:"labels"`
+	Scheduler            string                      `yaml:"scheduler" json:"scheduler"`
+	FairShare            FairShareConfig             `yaml:"fairShare,omitempty" json:"fairShare,omitempty"`
 	// WebhookLabels opts the pool into workflow_job webhook-driven allocation.
 	// A queued job whose runs-on labels are all contained in this set (and that
 	// names at least one label besides self-hosted) is allocated from this pool;

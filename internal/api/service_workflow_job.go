@@ -14,17 +14,25 @@ import (
 
 // Webhook deliveries have no caller retry loop: GitHub does not retry HTTP500.
 // Retain temporary capacity waits without changing API clients' fail-fast path.
+// ErrBackendTierBlocked is the same kind of wait: every backend is disabled by
+// tier policy, so the allocation stays pending and hosted overflow can see it.
+// The policy itself is unchanged and disabled backends stay disabled.
 func workflowCapacityError(request model.AllocationRequest, err error) bool {
 	return request.WorkflowJobID > 0 && (errors.Is(err, scheduler.ErrNoCapacity) ||
-		errors.Is(err, ErrBackendLiveCapacity) || backend.IsCapacityExhausted(err))
+		errors.Is(err, ErrBackendLiveCapacity) || errors.Is(err, ErrBackendTierBlocked) ||
+		backend.IsCapacityExhausted(err))
 }
 
 func waitingForWorkflowCapacity(status model.AllocationStatus) bool {
 	if status.Request == nil || status.Request.WorkflowJobID <= 0 {
 		return false
 	}
-	reason := status.Metadata["queue_reason"]
-	return reason == "no-capacity" || reason == "live-capacity"
+	switch status.Metadata["queue_reason"] {
+	case "no-capacity", "live-capacity", "tier-blocked":
+		return true
+	default:
+		return false
+	}
 }
 
 // MatchWebhookPoolForRepository is MatchWebhookPool restricted to pools whose

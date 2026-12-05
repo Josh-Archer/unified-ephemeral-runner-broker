@@ -36,8 +36,8 @@ func TestWorkflowCapacityQueueSurvivesRestartAndDrains(t *testing.T) {
 	service.now = func() time.Time { return now }
 	first := ownershipAllocate(t, service, 1001)
 	pending := ownershipAllocate(t, service, 1002)
-	if pending.State != model.StatePending {
-		t.Fatalf("full capacity should persist pending demand: %+v", pending)
+	if pending.State != model.StatePending || pending.CreatedAt.IsZero() {
+		t.Fatalf("full capacity should persist pending demand with a start time: %+v", pending)
 	}
 	duplicate, created, err := service.AllocateForWorkflowJob(context.Background(), cfg.Pools[0], 1002, "example/project", nil)
 	if err != nil || created || duplicate.ID != pending.ID {

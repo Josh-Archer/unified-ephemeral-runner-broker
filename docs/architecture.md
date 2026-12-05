@@ -390,7 +390,7 @@ This keeps scheduling policy isolated in the scheduler registry while making cap
 
 ### Tier policy with occupied fallback capacity
 
-An automatic allocation with a policy-eligible but full backend is a capacity wait, even when another backend is disabled by a pressure tier. Webhook demand stays pending until that eligible backend has a free slot; it never bypasses the disabled backend. API callers still receive a capacity error. If every backend is actually tier-blocked, the tier rejection remains unchanged.
+An automatic allocation with a policy-eligible but full backend is a capacity wait, even when another backend is disabled by a pressure tier. Webhook demand stays pending until that eligible backend has a free slot; it never bypasses the disabled backend. API callers still receive a capacity error. If every backend is actually tier-blocked, API callers still receive the tier rejection and no disabled backend is enabled. Webhook and rescue demand stays pending as a capacity wait (`queue_reason=tier-blocked`) so hosted overflow can see the wait.
 
 ## Managed persistent Azure VM workers
 
