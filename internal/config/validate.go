@@ -187,6 +187,9 @@ func validateRegistrationTimeoutAndBackendLimits(cfg model.BrokerConfig) error {
 		}
 	}
 	for _, pool := range cfg.Pools {
+		if pool.RegistrationTimeout < 0 {
+			return fmt.Errorf("pools[%s].registrationTimeout must not be negative", pool.Name)
+		}
 		for backendName, bCfg := range pool.Backends {
 			if bCfg.RegistrationTimeout < 0 {
 				return fmt.Errorf("pools[%s].backends[%s].registrationTimeout must not be negative", pool.Name, backendName)

@@ -24,7 +24,7 @@ func Default() model.BrokerConfig {
 		Broker: model.BrokerRuntimeConfig{
 			DefaultPool:         model.PoolFull,
 			DefaultJobTimeout:   15 * time.Minute,
-			RegistrationTimeout: 10 * time.Minute,
+			RegistrationTimeout: model.DefaultRegistrationTimeout,
 			OrphanCleanup: struct {
 				Enabled       bool          `yaml:"enabled" json:"enabled"`
 				QuarantineTTL time.Duration `yaml:"quarantineTTL" json:"quarantineTTL"`

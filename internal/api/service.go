@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -279,14 +280,10 @@ func (s *Service) rehydrateSchedulerState() error {
 			s.expireUnrehydratableAllocation(status, now, "rehydrate skipped: allocation expired")
 			continue
 		}
-		regTimeout := s.effectiveRegistrationTimeout(status)
-		if regTimeout > 0 && !status.CreatedAt.IsZero() && !status.CreatedAt.Add(regTimeout).After(now) {
-			isStatic := s.isStaticLabelBackend(status.Pool, status.SelectedBackend)
-			if (isStatic && (status.ClaimedAt == nil || status.ClaimedAt.IsZero())) ||
-				(!isStatic && (status.RegisteredAt == nil || status.RegisteredAt.IsZero()) && (status.ClaimedAt == nil || status.ClaimedAt.IsZero())) {
-				s.expireUnrehydratableAllocation(status, now, "rehydrate skipped: registration timeout elapsed")
-				continue
-			}
+		const reason = "rehydrate skipped: registration timeout elapsed"
+		if _, expired := s.expireRegistration(status, now, s.isStaticLabelBackend(status.Pool, selected), reason); expired {
+			logRehydrateSkipped(status, reason)
+			continue
 		}
 		request := model.AllocationRequest{
 			Pool:          status.Pool,
@@ -317,6 +314,10 @@ func (s *Service) expireUnrehydratableAllocation(status model.AllocationStatus, 
 		nextState = model.StateFailed
 	}
 	_, _ = s.markState(status.ID, nextState, now, reason)
+	logRehydrateSkipped(status, reason)
+}
+
+func logRehydrateSkipped(status model.AllocationStatus, reason string) {
 	logAllocationEvent(context.Background(), "allocation_rehydrate_skipped", map[string]string{
 		"allocation_id": allocationIDLabel(status.ID),
 		"pool":          string(status.Pool),
@@ -1181,24 +1182,34 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 				return model.AllocationStatus{}, err
 			}
 			launchMode = launchModeWarm
-			warmAllocation.State = model.StateReady
-			warmAllocation.CorrelationID = allocation.CorrelationID
-			warmAllocation.Tenant = request.Tenant
-			warmAllocation.PriorityClass = request.PriorityClass
-			warmAllocation.RequestedLabels = append([]string(nil), request.Labels...)
-			warmAllocation.ExpiresAt = allocation.ExpiresAt
-			warmAllocation.CreatedAt = s.now()
 			nowWarm := s.now()
-			warmAllocation.RegisteredAt = &nowWarm
-			warmAllocation.ClaimedAt = nil
-			warmAllocation.Subject = allocation.Subject
-			warmAllocation.Repository = allocation.Repository
-			warmAllocation.Owner = allocation.Owner
-			warmAllocation.Metadata = annotateSizeClass(s.cfg.Broker.SizeClasses, withLaunchModeMetadata(
-				backend.WithCapabilitiesMetadata(pool.Backends[selected], warmAllocation.Metadata),
-				launchMode,
-			), request.Labels)
-			_ = s.store.Save(warmAllocation)
+			warmAllocation, saved, err := s.store.UpdateAllocation(warmAllocation.ID, func(current *model.AllocationStatus) bool {
+				if current.State != model.StateReady {
+					return false
+				}
+				current.CorrelationID = allocation.CorrelationID
+				current.Tenant = request.Tenant
+				current.PriorityClass = request.PriorityClass
+				current.RequestedLabels = append([]string(nil), request.Labels...)
+				current.ExpiresAt = allocation.ExpiresAt
+				current.CreatedAt = nowWarm
+				current.ReadyAt = &nowWarm
+				current.RegisteredAt = &nowWarm
+				current.Subject = allocation.Subject
+				current.Repository = allocation.Repository
+				current.Owner = allocation.Owner
+				current.Metadata = annotateSizeClass(s.cfg.Broker.SizeClasses, withLaunchModeMetadata(
+					backend.WithCapabilitiesMetadata(pool.Backends[selected], current.Metadata),
+					launchMode,
+				), request.Labels)
+				return true
+			})
+			if err != nil {
+				return model.AllocationStatus{}, err
+			}
+			if !saved {
+				return warmAllocation, ErrAllocationCanceled
+			}
 			s.recordBudgetUsage(pool, selected)
 			s.recordEstimatedCost(pool, selected)
 			launchLatency := time.Duration(0)
@@ -1346,14 +1357,24 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 			backend.WithCapabilitiesMetadata(pool.Backends[selected], provisioned.Metadata),
 			launchMode,
 		), request.Labels)
-		allocation.State = model.StateReady
-		if s.isStaticLabelBackend(pool.Name, selected) {
-			nowStatic := s.now()
-			allocation.RegisteredAt = &nowStatic
-		}
-		// Commit ready only while still reserved so a concurrent cancel cannot be
-		// overwritten with a live runner label.
-		saved, saveErr := s.store.SaveIfState(allocation, model.StateReserved)
+		readyAt := s.now()
+		isStatic := s.isStaticLabelBackend(pool.Name, selected)
+		// A runner may register or claim while Provision is still returning.
+		// Commit the launch against the latest reservation.
+		ready, saved, saveErr := s.store.UpdateAllocation(allocation.ID, func(current *model.AllocationStatus) bool {
+			if current.State != model.StateReserved {
+				return false
+			}
+			current.RunnerLabel = allocation.RunnerLabel
+			copyAllocationMetadata(current)
+			maps.Copy(current.Metadata, allocation.Metadata)
+			current.State = model.StateReady
+			current.ReadyAt = &readyAt
+			if isStatic && !current.IsRegistered() {
+				current.RegisteredAt = &readyAt
+			}
+			return true
+		})
 		if saveErr != nil {
 			s.release(context.Background(), pool, selected, allocation)
 			s.cleanupAllocation(context.Background(), allocation)
@@ -1362,6 +1383,7 @@ func (s *Service) allocateNow(ctx context.Context, request model.AllocationReque
 		if !saved {
 			return s.finalizeCanceledDuringProvision(ctx, allocation)
 		}
+		allocation = ready
 		s.notifyReady(allocation)
 		s.recordBackendSuccess(pool, selected, s.now())
 		s.recordBudgetUsage(pool, selected)
@@ -1847,59 +1869,9 @@ func (s *Service) SweepExpired(now time.Time) int {
 	activities := s.loadIdleActivity(context.Background(), statuses)
 	for _, status := range statuses {
 		if isActiveAllocationState(status.State) {
-			// 1. Lease / registration TTL: if no runner registers or claims within registrationTimeout,
-			// move to expired and free the slot immediately.
-			createdAt := status.CreatedAt
-			if createdAt.IsZero() {
-				if !status.ExpiresAt.IsZero() && status.Request != nil && status.Request.JobTimeout > 0 {
-					createdAt = status.ExpiresAt.Add(-status.Request.JobTimeout)
-				} else {
-					createdAt = status.ExpiresAt
-				}
-			}
-			regTimeout := s.effectiveRegistrationTimeout(status)
-			if regTimeout > 0 && !createdAt.IsZero() && !createdAt.Add(regTimeout).After(now) {
-				isStatic := s.isStaticLabelBackend(status.Pool, status.SelectedBackend)
-				expired := false
-				reason := ""
-				message := ""
-				if isStatic {
-					if status.ClaimedAt == nil || status.ClaimedAt.IsZero() {
-						expired = true
-						reason = "unclaimed"
-						message = "allocation expired: static runner label never claimed within registration timeout"
-					}
-				} else {
-					isReg := status.RegisteredAt != nil && !status.RegisteredAt.IsZero()
-					isClaim := status.ClaimedAt != nil && !status.ClaimedAt.IsZero()
-					if !isReg && !isClaim {
-						expired = true
-						reason = "unregistered"
-						message = "allocation expired: runner never registered or claimed within registration timeout"
-					}
-				}
-				if expired {
-					if _, ok := s.markState(status.ID, model.StateExpired, now, message); ok {
-						if pool, err := s.resolvePool(status.Pool); err == nil {
-							s.releaseStaleLabel(context.Background(), pool, status.SelectedBackend, status)
-							s.recordBackendFailureClass(pool, status.SelectedBackend, backend.FailureReasonWaitTimeout, now)
-						} else {
-							s.reclaimStaleRunnerLabel(context.Background(), status)
-						}
-						s.observer.ObserveAllocationExpired(status.Pool, status.SelectedBackend, reason)
-						s.recordRegistrationExpiry(status.Pool, status.SelectedBackend, now)
-						logAllocationEvent(context.Background(), "allocation_expired", map[string]string{
-							"allocation_id":   allocationIDLabel(status.ID),
-							"pool":            string(status.Pool),
-							"backend":         string(status.SelectedBackend),
-							"runner_label":    strings.TrimSpace(status.RunnerLabel),
-							"reason":          reason,
-							"runner_evidence": expiryRunnerEvidence(status, isStatic),
-						})
-						updated++
-					}
-					continue
-				}
+			if s.sweepRegistrationExpiry(status, now) {
+				updated++
+				continue
 			}
 
 			// Idle TTL: a registered ephemeral runner that never took a job
@@ -1932,10 +1904,14 @@ func (s *Service) SweepExpired(now time.Time) int {
 					nextExpiresAt = now.Add(s.cfg.Broker.OrphanCleanup.QuarantineTTL)
 				}
 			}
-			if _, ok := s.markState(status.ID, nextState, nextExpiresAt, nextMessage); ok {
+			if expired, ok := s.store.CompareAndMarkState(status.ID, status.State, nextState, nextExpiresAt, nextMessage); ok {
+				status = expired
+				s.notifyLifecycleTerminal(status)
 				if pool, err := s.resolvePool(status.Pool); err == nil {
 					s.releaseStaleLabel(context.Background(), pool, status.SelectedBackend, status)
-					s.recordBackendFailureClass(pool, status.SelectedBackend, backend.FailureReasonWaitTimeout, now)
+					if status.ReadyAt == nil || now.Sub(*status.ReadyAt) >= minimumRegistrationFailureAge {
+						s.recordBackendFailureClass(pool, status.SelectedBackend, backend.FailureReasonWaitTimeout, now)
+					}
 				} else {
 					// Still attempt provider cleanup when the pool config vanished.
 					s.reclaimStaleRunnerLabel(context.Background(), status)
@@ -3848,7 +3824,7 @@ func newID() string {
 	return hex.EncodeToString(buf)
 }
 
-const defaultRegistrationTimeout = 10 * time.Minute
+const defaultRegistrationTimeout = model.DefaultRegistrationTimeout
 
 func (s *Service) effectiveRegistrationTimeout(status model.AllocationStatus) time.Duration {
 	if status.Request != nil && status.Request.RegistrationTimeout > 0 {
@@ -3857,6 +3833,9 @@ func (s *Service) effectiveRegistrationTimeout(status model.AllocationStatus) ti
 	if pool, err := s.resolvePool(status.Pool); err == nil {
 		if backendCfg, ok := pool.Backends[status.SelectedBackend]; ok && backendCfg.RegistrationTimeout > 0 {
 			return backendCfg.RegistrationTimeout
+		}
+		if pool.RegistrationTimeout > 0 {
+			return pool.RegistrationTimeout
 		}
 	}
 	if s != nil && s.cfg.Broker.RegistrationTimeout > 0 {
@@ -3881,24 +3860,9 @@ func (s *Service) isStaticLabelBackend(poolName model.PoolName, backendName mode
 // A claimed allocation satisfies registrationTimeout and will not expire
 // early; it remains active until job_timeout or explicit completion/cancel.
 func (s *Service) Claim(ctx context.Context, id string) (model.AllocationStatus, bool, error) {
-	status, ok := s.store.Get(id)
-	if !ok {
-		return model.AllocationStatus{}, false, ErrAllocationNotFound
-	}
-	if isTerminalAllocationState(status.State) {
-		return status, true, ErrAllocationAlreadyCompleted
-	}
-	now := s.now()
-	if status.ClaimedAt == nil || status.ClaimedAt.IsZero() {
-		status.ClaimedAt = &now
-	}
-	if status.RegisteredAt == nil || status.RegisteredAt.IsZero() {
-		status.RegisteredAt = &now
-	}
-	// A claimed job is not idle, even if an earlier sweep had started the clock.
-	status.IdleSince = nil
-	if err := s.store.Save(status); err != nil {
-		return model.AllocationStatus{}, false, err
+	status, err := s.recordRunnerEvidence(id, true)
+	if err != nil {
+		return status, status.ID != "", err
 	}
 	s.recordRegistrationSuccess(status.Pool, status.SelectedBackend)
 	logAllocationEvent(ctx, "allocation_claimed", map[string]string{
@@ -3914,19 +3878,9 @@ func (s *Service) Claim(ctx context.Context, id string) (model.AllocationStatus,
 // For dynamic backends, registering satisfies registrationTimeout so the
 // allocation will not expire for failure to register.
 func (s *Service) Register(ctx context.Context, id string) (model.AllocationStatus, bool, error) {
-	status, ok := s.store.Get(id)
-	if !ok {
-		return model.AllocationStatus{}, false, ErrAllocationNotFound
-	}
-	if isTerminalAllocationState(status.State) {
-		return status, true, ErrAllocationAlreadyCompleted
-	}
-	now := s.now()
-	if status.RegisteredAt == nil || status.RegisteredAt.IsZero() {
-		status.RegisteredAt = &now
-	}
-	if err := s.store.Save(status); err != nil {
-		return model.AllocationStatus{}, false, err
+	status, err := s.recordRunnerEvidence(id, false)
+	if err != nil {
+		return status, status.ID != "", err
 	}
 	s.recordRegistrationSuccess(status.Pool, status.SelectedBackend)
 	logAllocationEvent(ctx, "allocation_registered", map[string]string{
@@ -3936,6 +3890,39 @@ func (s *Service) Register(ctx context.Context, id string) (model.AllocationStat
 		"runner_label":  strings.TrimSpace(status.RunnerLabel),
 	})
 	return status, true, nil
+}
+
+func (s *Service) recordRunnerEvidence(id string, claim bool) (model.AllocationStatus, error) {
+	now := s.now()
+	status, saved, err := s.store.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if isTerminalAllocationState(current.State) {
+			return false
+		}
+		stampRunnerEvidence(current, now, claim)
+		return true
+	})
+	if err != nil {
+		return status, err
+	}
+	if status.ID == "" {
+		return status, ErrAllocationNotFound
+	}
+	if !saved {
+		return status, ErrAllocationAlreadyCompleted
+	}
+	return status, nil
+}
+
+func stampRunnerEvidence(status *model.AllocationStatus, now time.Time, claim bool) {
+	if !status.IsRegistered() {
+		status.RegisteredAt = &now
+	}
+	if claim {
+		if !status.IsClaimed() {
+			status.ClaimedAt = &now
+		}
+		status.IdleSince = nil
+	}
 }
 
 // liveCapacityLimit names the live-capacity reason a backend has no room, or

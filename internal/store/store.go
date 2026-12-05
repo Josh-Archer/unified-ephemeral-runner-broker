@@ -41,9 +41,14 @@ type Store interface {
 
 	// SaveIfState replaces the full allocation record only when the current state
 	// equals expectedFrom. Returns false when the allocation is missing or the
-	// state does not match. Used to commit provisioned runner labels without
-	// overwriting a concurrent cancel/expire transition.
+	// state does not match.
 	SaveIfState(status model.AllocationStatus, expectedFrom model.AllocationState) (bool, error)
+
+	// UpdateAllocation applies update to the latest record under the store's
+	// write lock. The callback returns false to leave it unchanged. A missing
+	// record returns a zero status, false, and no error. Callbacks must not
+	// access the store and must copy maps or slices before modifying them.
+	UpdateAllocation(id string, update func(*model.AllocationStatus) bool) (model.AllocationStatus, bool, error)
 
 	// SaveIfCapacity saves status only when the number of scheduler-accounted
 	// allocations for the same pool/backend (reserved|ready|warm), excluding this

@@ -66,41 +66,53 @@ func (m *Memory) List() []model.AllocationStatus {
 }
 
 func (m *Memory) MarkState(id string, state model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	status, ok := m.allocations[id]
-	if !ok {
-		return model.AllocationStatus{}, false
-	}
-	status = applyMarkState(status, state, now, message)
-	m.allocations[id] = status
-	return status, true
+	status, saved, _ := m.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		*current = applyMarkState(*current, state, now, message)
+		return true
+	})
+	return status, saved
 }
 
 func (m *Memory) CompareAndMarkState(id string, expectedFrom model.AllocationState, to model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	status, ok := m.allocations[id]
-	if !ok || status.State != expectedFrom {
+	status, saved, _ := m.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = applyMarkState(*current, to, now, message)
+		return true
+	})
+	if !saved {
 		return model.AllocationStatus{}, false
 	}
-	status = applyMarkState(status, to, now, message)
-	m.allocations[id] = status
 	return status, true
 }
 
 func (m *Memory) SaveIfState(status model.AllocationStatus, expectedFrom model.AllocationState) (bool, error) {
+	_, saved, err := m.UpdateAllocation(status.ID, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = status
+		return true
+	})
+	return saved, err
+}
+
+func (m *Memory) UpdateAllocation(id string, update func(*model.AllocationStatus) bool) (model.AllocationStatus, bool, error) {
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	current, ok := m.allocations[status.ID]
-	if !ok || current.State != expectedFrom {
-		return false, nil
+	current, ok := m.allocations[id]
+	if !ok {
+		return model.AllocationStatus{}, false, nil
 	}
-	m.allocations[status.ID] = status
-	return true, nil
+	status := current
+	if !update(&status) {
+		return current, false, nil
+	}
+	m.allocations[id] = status
+	return status, true, nil
 }
 
 func (m *Memory) SaveIfCapacity(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int) error {

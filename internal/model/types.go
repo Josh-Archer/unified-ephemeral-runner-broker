@@ -150,12 +150,15 @@ type AdmissionQueueConfig struct {
 	MaxAttempts int           `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
 }
 
+// DefaultRegistrationTimeout is the post-launch budget when no override is set.
+const DefaultRegistrationTimeout = 20 * time.Minute
+
 type BrokerRuntimeConfig struct {
 	DefaultPool          PoolName      `yaml:"defaultPool" json:"defaultPool"`
 	DefaultJobTimeout    time.Duration `yaml:"defaultJobTimeout" json:"defaultJobTimeout"`
 	AllowUnauthenticated bool          `yaml:"allowUnauthenticated" json:"allowUnauthenticated"`
-	// RegistrationTimeout is the window within which a runner must register or
-	// claim the job before the allocation expires and frees the slot.
+	// RegistrationTimeout is the post-launch window for a runner to register
+	// or claim a job before the allocation expires. Zero uses the default.
 	RegistrationTimeout time.Duration `yaml:"registrationTimeout,omitempty" json:"registrationTimeout,omitempty"`
 	// IdleTimeout is how long an ephemeral allocation may stay registered
 	// without taking a job. When it elapses the runner is deregistered and
@@ -652,6 +655,8 @@ type PoolConfig struct {
 	// timeout. Zero uses broker.defaultJobTimeout; API allocations are unchanged.
 	WebhookJobTimeout time.Duration `yaml:"webhookJobTimeout,omitempty" json:"webhookJobTimeout,omitempty"`
 	WebhookLabels     []string      `yaml:"webhookLabels,omitempty" json:"webhookLabels,omitempty"`
+	// RegistrationTimeout overrides broker.registrationTimeout for this pool.
+	RegistrationTimeout time.Duration `yaml:"registrationTimeout,omitempty" json:"registrationTimeout,omitempty"`
 	// WebhookRepositories limits which repositories' workflow_job deliveries
 	// this pool serves ("owner/repo" or "owner/*", case-insensitive). Empty
 	// serves every repository the GitHub scope accepts. Use it under owner
@@ -778,10 +783,12 @@ type AllocationStatus struct {
 	Tenant          string      `json:"tenant,omitempty"`
 	PriorityClass   string      `json:"priority_class,omitempty"`
 	// Subject/Repository/Owner bind the allocating OIDC principal for ownership checks.
-	Subject      string     `json:"subject,omitempty"`
-	Repository   string     `json:"repository,omitempty"`
-	Owner        string     `json:"owner,omitempty"`
-	CreatedAt    time.Time  `json:"created_at,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Repository string    `json:"repository,omitempty"`
+	Owner      string    `json:"owner,omitempty"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	// ReadyAt starts the registration window when provisioning succeeds.
+	ReadyAt      *time.Time `json:"ready_at,omitempty"`
 	RegisteredAt *time.Time `json:"registered_at,omitempty"`
 	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
 	// IdleSince is when this allocation's runner was known to be online and

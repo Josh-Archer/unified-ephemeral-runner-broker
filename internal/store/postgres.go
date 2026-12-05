@@ -184,68 +184,61 @@ func (p *Postgres) List() []model.AllocationStatus {
 }
 
 func (p *Postgres) MarkState(id string, state model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	tx, err := p.db.Begin()
-	if err != nil {
-		return model.AllocationStatus{}, false
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	status, ok, err := p.getForUpdate(tx, id)
-	if err != nil || !ok {
-		return model.AllocationStatus{}, false
-	}
-	status = applyMarkState(status, state, now, message)
-	if err := p.saveTx(tx, status); err != nil {
-		return model.AllocationStatus{}, false
-	}
-	if err := tx.Commit(); err != nil {
-		return model.AllocationStatus{}, false
-	}
-	return status, true
+	status, saved, _ := p.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		*current = applyMarkState(*current, state, now, message)
+		return true
+	})
+	return status, saved
 }
 
 func (p *Postgres) CompareAndMarkState(id string, expectedFrom model.AllocationState, to model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	tx, err := p.db.Begin()
-	if err != nil {
-		return model.AllocationStatus{}, false
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	status, ok, err := p.getForUpdate(tx, id)
-	if err != nil || !ok || status.State != expectedFrom {
-		return model.AllocationStatus{}, false
-	}
-	status = applyMarkState(status, to, now, message)
-	if err := p.saveTx(tx, status); err != nil {
-		return model.AllocationStatus{}, false
-	}
-	if err := tx.Commit(); err != nil {
+	status, saved, _ := p.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = applyMarkState(*current, to, now, message)
+		return true
+	})
+	if !saved {
 		return model.AllocationStatus{}, false
 	}
 	return status, true
 }
 
 func (p *Postgres) SaveIfState(status model.AllocationStatus, expectedFrom model.AllocationState) (bool, error) {
+	_, saved, err := p.UpdateAllocation(status.ID, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = status
+		return true
+	})
+	return saved, err
+}
+
+func (p *Postgres) UpdateAllocation(id string, update func(*model.AllocationStatus) bool) (model.AllocationStatus, bool, error) {
+
 	tx, err := p.db.Begin()
 	if err != nil {
-		return false, err
+		return model.AllocationStatus{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	current, ok, err := p.getForUpdate(tx, status.ID)
-	if err != nil {
-		return false, err
+	current, ok, err := p.getForUpdate(tx, id)
+	if err != nil || !ok {
+		return model.AllocationStatus{}, false, err
 	}
-	if !ok || current.State != expectedFrom {
-		return false, nil
+	status := current
+	if !update(&status) {
+		return current, false, nil
 	}
 	if err := p.saveTx(tx, status); err != nil {
-		return false, err
+		return model.AllocationStatus{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return model.AllocationStatus{}, false, err
 	}
-	return true, nil
+	return status, true, nil
 }
 
 func (p *Postgres) SaveIfCapacity(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int) error {
