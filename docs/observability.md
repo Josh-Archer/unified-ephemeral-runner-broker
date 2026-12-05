@@ -49,6 +49,7 @@ Core metrics:
 - `uecb_idle_allocated_runner_oldest_seconds{pool,backend}`: age of the oldest runner in that idle set.
 - `uecb_queue_depth{pool,state}`: current allocations by state.
 - `uecb_capacity_utilization_ratio{pool,backend}`: active allocation count divided by configured backend capacity.
+- `uecb_pool_routing_mode{pool,mode}` has value 1 for each pool’s effective routing mode.
 - `uecb_backend_circuit_state{pool,backend,state}`: active runtime circuit state for opt-in backends.
 - `uecb_backend_circuit_transitions_total{pool,backend,from,to,reason}`: circuit open/close transitions.
 - `uecb_backend_admission_rejections_total{pool,backend,reason}`: pre-scheduler backend admission rejections.

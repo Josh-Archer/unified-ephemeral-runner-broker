@@ -98,6 +98,9 @@ func validateAll(cfg model.BrokerConfig) error {
 	if err := validateSizeClasses(cfg); err != nil {
 		return err
 	}
+	if err := validatePoolRouting(cfg); err != nil {
+		return err
+	}
 	if err := validateFairShare(cfg); err != nil {
 		return err
 	}
@@ -106,6 +109,23 @@ func validateAll(cfg model.BrokerConfig) error {
 	}
 	if err := validateHostedOverflow(cfg); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validatePoolRouting(cfg model.BrokerConfig) error {
+	for _, pool := range cfg.Pools {
+		switch pool.EffectiveRoutingMode() {
+		case model.RoutingOverflow, model.RoutingRoundRobin:
+		case model.RoutingPercentage:
+			for name, backend := range pool.Backends {
+				if backend.Weight < 0 || backend.Weight > model.MaxPercentageWeight {
+					return fmt.Errorf("pools[%s].backends[%s].weight must be between 0 and %d in percentage mode (0 defaults to 1)", pool.Name, name, model.MaxPercentageWeight)
+				}
+			}
+		default:
+			return fmt.Errorf("pools[%s].routingMode must be overflow, round-robin, or percentage", pool.Name)
+		}
 	}
 	return nil
 }

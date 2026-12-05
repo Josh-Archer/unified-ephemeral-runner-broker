@@ -156,11 +156,11 @@ func (s *priorityFairShareState) Reserve(pool model.PoolConfig, request model.Al
 		return *pinned, nil
 	}
 
-	// Compose with the pool backend scheduler: fair-share ranks by tenant/priority
-	// load, then WRR/RR order breaks ties among equal-score backends with capacity.
-	// When scheduler is weighted-round-robin, candidate order is weight-expanded so
-	// backend weights still influence selection when fair-share scores match.
-	backends := fairShareCandidateBackends(pool)
+	// In overflow mode, fair-share load scores rank backends within the lane,
+	// with scheduler order breaking ties. The other routing modes use the
+	// ring directly after checking quotas and priority-specific capacity.
+	backends := routingBackends(pool, fairShareCandidateBackends)
+	routeByOrder := pool.EffectiveRoutingMode() != model.RoutingOverflow
 	if len(backends) == 0 {
 		return "", ErrNoCapacity
 	}
@@ -183,6 +183,10 @@ func (s *priorityFairShareState) Reserve(pool model.PoolConfig, request model.Al
 			continue
 		}
 
+		if routeByOrder {
+			bestIndex = (start + offset) % len(backends)
+			break
+		}
 		tenantUsage := s.tenantUsage(pool, candidate, tenant, now)
 		score := priorityFairShareScore(active, tenantUsage, priorityWeight)
 		if bestIndex == -1 || score < bestScore || (score == bestScore && offset < bestOffset) {
