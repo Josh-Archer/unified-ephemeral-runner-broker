@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"crypto"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -341,4 +343,385 @@ func TestAuthorizeOIDCPolicyActors(t *testing.T) {
 	if err := AuthorizeOIDCPolicy(OIDCClaims{Sub: "x", Actor: "stranger"}, model.OIDCPolicyConfig{AllowedActors: []string{"owner"}}); err == nil {
 		t.Error("an unlisted actor must be denied")
 	}
+}
+
+func TestVerifyTokenGitHubRS256Fixture(t *testing.T) {
+	key := mustRSAKey(t)
+	issuer := newOIDCTestIssuerWithAlg(t, key, "gh-key-2026", "RS256")
+	now := time.Unix(2000, 0)
+	token := signedOIDCTokenWithAlg(t, key, "gh-key-2026", JWTAlgRS256, OIDCClaims{
+		Iss:             issuer.URL,
+		Aud:             "uecb-broker",
+		Sub:             "repo:acme/widgets:ref:refs/heads/main",
+		Exp:             now.Add(10 * time.Minute).Unix(),
+		Nbf:             now.Add(-time.Minute).Unix(),
+		Iat:             now.Add(-time.Minute).Unix(),
+		Jti:             "gh-oidc-jti-1",
+		Repository:      "acme/widgets",
+		RepositoryOwner: "acme",
+		WorkflowRef:     "acme/widgets/.github/workflows/ci.yml@refs/heads/main",
+		Actor:           "octocat",
+		Ref:             "refs/heads/main",
+		EventName:       "push",
+		RunAttempt:      "1",
+	})
+
+	// Default verifier (no explicit per-issuer config) keeps RS256 working for GitHub OIDC.
+	defaultVerifier := NewOIDCVerifier()
+	defaultVerifier.now = func() time.Time { return now }
+	claims, err := defaultVerifier.VerifyToken(context.Background(), token, "uecb-broker", []string{issuer.URL})
+	if err != nil {
+		t.Fatalf("expected GitHub RS256 token to verify with default verifier: %v", err)
+	}
+	if claims.Repository != "acme/widgets" || claims.Actor != "octocat" {
+		t.Fatalf("unexpected GitHub claims: %+v", claims)
+	}
+
+	// Explicit per-issuer RS256 allowlist also verifies GitHub RS256 tokens.
+	explicitVerifier, err := NewOIDCVerifierWithIssuers([]model.OIDCIssuerConfig{{
+		Issuer:            issuer.URL,
+		AllowedAlgorithms: []string{"RS256"},
+	}})
+	if err != nil {
+		t.Fatalf("NewOIDCVerifierWithIssuers: %v", err)
+	}
+	explicitVerifier.now = func() time.Time { return now }
+	if _, err := explicitVerifier.VerifyToken(context.Background(), token, "uecb-broker", []string{issuer.URL}); err != nil {
+		t.Fatalf("expected GitHub RS256 token to verify with explicit RS256 allowlist: %v", err)
+	}
+}
+
+func TestVerifyTokenOptInRSAPSSPerIssuer(t *testing.T) {
+	now := time.Unix(2000, 0)
+	for _, alg := range []JWTAlgorithm{JWTAlgPS256, JWTAlgPS384, JWTAlgPS512} {
+		t.Run(string(alg), func(t *testing.T) {
+			key := mustRSAKey(t)
+			issuer := newOIDCTestIssuerWithAlg(t, key, "pss-key-1", string(alg))
+			token := signedOIDCTokenWithAlg(t, key, "pss-key-1", alg, OIDCClaims{
+				Iss: issuer.URL,
+				Aud: "uecb-broker",
+				Sub: "repo:acme/widgets:ref:refs/heads/main",
+				Exp: now.Add(time.Hour).Unix(),
+				Nbf: now.Add(-time.Minute).Unix(),
+			})
+
+			verifier, err := NewOIDCVerifierWithIssuers([]model.OIDCIssuerConfig{{
+				Issuer:            issuer.URL,
+				AllowedAlgorithms: []string{string(alg)},
+			}})
+			if err != nil {
+				t.Fatalf("NewOIDCVerifierWithIssuers: %v", err)
+			}
+			verifier.now = func() time.Time { return now }
+
+			claims, err := verifier.VerifyToken(context.Background(), token, "uecb-broker", []string{issuer.URL})
+			if err != nil {
+				t.Fatalf("expected %s token to verify when allowlisted: %v", alg, err)
+			}
+			if claims.Sub != "repo:acme/widgets:ref:refs/heads/main" {
+				t.Fatalf("unexpected subject %q", claims.Sub)
+			}
+
+			// Default verifier (RS256-only) must reject opt-in PSS tokens.
+			defaultVerifier := NewOIDCVerifier()
+			defaultVerifier.now = func() time.Time { return now }
+			if _, err := defaultVerifier.VerifyToken(context.Background(), token, "uecb-broker", []string{issuer.URL}); !errors.Is(err, ErrUnsupportedAlgorithm) {
+				t.Fatalf("expected ErrUnsupportedAlgorithm for %s on default RS256-only issuer, got %v", alg, err)
+			}
+		})
+	}
+}
+
+func TestVerifyTokenRejectsDisallowedAndConfusedAlgorithms(t *testing.T) {
+	key := mustRSAKey(t)
+	ghIssuer := newOIDCTestIssuerWithAlg(t, key, "gh-key", "RS256")
+	pssIssuer := newOIDCTestIssuerWithAlg(t, key, "pss-key", "PS256")
+	now := time.Unix(2000, 0)
+
+	verifier, err := NewOIDCVerifierWithIssuers([]model.OIDCIssuerConfig{
+		{Issuer: ghIssuer.URL, AllowedAlgorithms: []string{"RS256"}},
+		{Issuer: pssIssuer.URL, AllowedAlgorithms: []string{"PS256"}},
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCVerifierWithIssuers: %v", err)
+	}
+	verifier.now = func() time.Time { return now }
+	allowedIssuers := []string{ghIssuer.URL, pssIssuer.URL}
+
+	claimsFor := func(iss string) []byte {
+		b, err := json.Marshal(OIDCClaims{
+			Iss: iss,
+			Aud: "uecb-broker",
+			Sub: "repo:acme/widgets:ref:refs/heads/main",
+			Exp: now.Add(time.Hour).Unix(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	t.Run("alg none rejected", func(t *testing.T) {
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","kid":"gh-key","typ":"JWT"}`))
+		pay := base64.RawURLEncoding.EncodeToString(claimsFor(ghIssuer.URL))
+		tok := hdr + "." + pay + "."
+		if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowedIssuers); !errors.Is(err, ErrUnsupportedAlgorithm) {
+			t.Fatalf("expected ErrUnsupportedAlgorithm for alg=none, got %v", err)
+		}
+	})
+
+	for _, hsAlg := range []string{"HS256", "HS384", "HS512"} {
+		t.Run("alg "+hsAlg+" key confusion rejected", func(t *testing.T) {
+			hdr := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"alg":%q,"kid":"gh-key","typ":"JWT"}`, hsAlg)))
+			pay := base64.RawURLEncoding.EncodeToString(claimsFor(ghIssuer.URL))
+			signingInput := hdr + "." + pay
+			// Simulate HMAC-with-RSA-public-key confusion attack.
+			mac := hmac.New(sha256.New, key.N.Bytes())
+			_, _ = mac.Write([]byte(signingInput))
+			sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+			tok := signingInput + "." + sig
+			if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowedIssuers); !errors.Is(err, ErrUnsupportedAlgorithm) {
+				t.Fatalf("expected ErrUnsupportedAlgorithm for %s, got %v", hsAlg, err)
+			}
+		})
+	}
+
+	t.Run("PS256 rejected for RS256-only issuer", func(t *testing.T) {
+		tok := signedOIDCTokenWithAlg(t, key, "gh-key", JWTAlgPS256, OIDCClaims{
+			Iss: ghIssuer.URL,
+			Aud: "uecb-broker",
+			Sub: "repo:acme/widgets:ref:refs/heads/main",
+			Exp: now.Add(time.Hour).Unix(),
+		})
+		if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowedIssuers); !errors.Is(err, ErrUnsupportedAlgorithm) {
+			t.Fatalf("expected ErrUnsupportedAlgorithm for PS256 on RS256-only issuer, got %v", err)
+		}
+	})
+
+	t.Run("RS256 rejected for PS256-only issuer", func(t *testing.T) {
+		tok := signedOIDCTokenWithAlg(t, key, "pss-key", JWTAlgRS256, OIDCClaims{
+			Iss: pssIssuer.URL,
+			Aud: "uecb-broker",
+			Sub: "repo:acme/widgets:ref:refs/heads/main",
+			Exp: now.Add(time.Hour).Unix(),
+		})
+		if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowedIssuers); !errors.Is(err, ErrUnsupportedAlgorithm) {
+			t.Fatalf("expected ErrUnsupportedAlgorithm for RS256 on PS256-only issuer, got %v", err)
+		}
+	})
+
+	t.Run("PKCS1v15 signature rejected when header claims PS256", func(t *testing.T) {
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"PS256","kid":"pss-key","typ":"JWT"}`))
+		pay := base64.RawURLEncoding.EncodeToString(claimsFor(pssIssuer.URL))
+		signingInput := []byte(hdr + "." + pay)
+		digest := sha256.Sum256(signingInput)
+		sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := hdr + "." + pay + "." + base64.RawURLEncoding.EncodeToString(sig)
+		if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowedIssuers); !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature for PKCS1v15 sig under PS256 header, got %v", err)
+		}
+	})
+}
+
+func TestVerifyTokenPinsKeysToIssuerJWKS(t *testing.T) {
+	now := time.Unix(2000, 0)
+	keyA := mustRSAKey(t)
+	keyB := mustRSAKey(t)
+	issuerA := newOIDCTestIssuerWithAlg(t, keyA, "shared-kid", "RS256")
+	issuerB := newOIDCTestIssuerWithAlg(t, keyB, "shared-kid", "RS256")
+
+	verifier, err := NewOIDCVerifierWithIssuers([]model.OIDCIssuerConfig{
+		{Issuer: issuerA.URL, AllowedAlgorithms: []string{"RS256"}},
+		{Issuer: issuerB.URL, AllowedAlgorithms: []string{"RS256"}},
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCVerifierWithIssuers: %v", err)
+	}
+	verifier.now = func() time.Time { return now }
+	allowed := []string{issuerA.URL, issuerB.URL}
+
+	// Warm issuer B's JWKS cache first.
+	tokB := signedOIDCTokenWithAlg(t, keyB, "shared-kid", JWTAlgRS256, OIDCClaims{
+		Iss: issuerB.URL,
+		Aud: "uecb-broker",
+		Sub: "repo:acme/widgets:ref:refs/heads/main",
+		Exp: now.Add(time.Hour).Unix(),
+	})
+	if _, err := verifier.VerifyToken(context.Background(), tokB, "uecb-broker", allowed); err != nil {
+		t.Fatalf("expected issuer B token to verify: %v", err)
+	}
+
+	// Token claiming issuer A but signed with issuer B's key must fail (pinned to issuer A's JWKS).
+	crossIssuerTok := signedOIDCTokenWithAlg(t, keyB, "shared-kid", JWTAlgRS256, OIDCClaims{
+		Iss: issuerA.URL,
+		Aud: "uecb-broker",
+		Sub: "repo:acme/widgets:ref:refs/heads/main",
+		Exp: now.Add(time.Hour).Unix(),
+	})
+	if _, err := verifier.VerifyToken(context.Background(), crossIssuerTok, "uecb-broker", allowed); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for cross-issuer key, got %v", err)
+	}
+
+	// Token with unknown kid not in issuer A's JWKS must fail.
+	unknownKidTok := signedOIDCTokenWithAlg(t, keyA, "not-in-jwks", JWTAlgRS256, OIDCClaims{
+		Iss: issuerA.URL,
+		Aud: "uecb-broker",
+		Sub: "repo:acme/widgets:ref:refs/heads/main",
+		Exp: now.Add(time.Hour).Unix(),
+	})
+	if _, err := verifier.VerifyToken(context.Background(), unknownKidTok, "uecb-broker", allowed); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for unknown kid, got %v", err)
+	}
+
+	// Token attempting key injection via embedded header fields must fail.
+	for _, field := range []string{"jwk", "jku", "x5u", "x5c"} {
+		t.Run("rejects embedded "+field, func(t *testing.T) {
+			hdrJSON := fmt.Sprintf(`{"alg":"RS256","kid":"shared-kid",%q:"https://attacker.example/jwks"}`, field)
+			hdr := base64.RawURLEncoding.EncodeToString([]byte(hdrJSON))
+			payBytes, _ := json.Marshal(OIDCClaims{
+				Iss: issuerA.URL,
+				Aud: "uecb-broker",
+				Sub: "repo:acme/widgets:ref:refs/heads/main",
+				Exp: now.Add(time.Hour).Unix(),
+			})
+			pay := base64.RawURLEncoding.EncodeToString(payBytes)
+			signingInput := []byte(hdr + "." + pay)
+			digest := sha256.Sum256(signingInput)
+			sig, err := rsa.SignPKCS1v15(rand.Reader, keyA, crypto.SHA256, digest[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok := hdr + "." + pay + "." + base64.RawURLEncoding.EncodeToString(sig)
+			if _, err := verifier.VerifyToken(context.Background(), tok, "uecb-broker", allowed); !errors.Is(err, ErrInvalidToken) {
+				t.Fatalf("expected ErrInvalidToken for embedded %s header, got %v", field, err)
+			}
+		})
+	}
+
+	// Explicit pinned JWKSURI bypasses discovery and pins directly to the configured JWKS endpoint.
+	t.Run("explicit pinned jwksURI", func(t *testing.T) {
+		keyC := mustRSAKey(t)
+		discoveryCalled := false
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+			discoveryCalled = true
+			http.Error(w, "discovery should not be called", http.StatusInternalServerError)
+		})
+		mux.HandleFunc("/pinned-jwks", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(jwksDocument{
+				Keys: []jwkKey{{
+					Kty: "RSA",
+					Use: "sig",
+					Kid: "pinned-kid",
+					Alg: "PS256",
+					N:   base64.RawURLEncoding.EncodeToString(keyC.N.Bytes()),
+					E:   base64.RawURLEncoding.EncodeToString(bigEndianInt(keyC.E)),
+				}},
+			})
+		})
+		pinnedVerifier, err := NewOIDCVerifierWithIssuers([]model.OIDCIssuerConfig{{
+			Issuer:            srv.URL,
+			AllowedAlgorithms: []string{"PS256"},
+			JWKSURI:           srv.URL + "/pinned-jwks",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pinnedVerifier.now = func() time.Time { return now }
+		tok := signedOIDCTokenWithAlg(t, keyC, "pinned-kid", JWTAlgPS256, OIDCClaims{
+			Iss: srv.URL,
+			Aud: "uecb-broker",
+			Sub: "repo:acme/widgets:ref:refs/heads/main",
+			Exp: now.Add(time.Hour).Unix(),
+		})
+		if _, err := pinnedVerifier.VerifyToken(context.Background(), tok, "uecb-broker", []string{srv.URL}); err != nil {
+			t.Fatalf("expected pinned JWKS token to verify: %v", err)
+		}
+		if discoveryCalled {
+			t.Fatal("expected explicit jwksURI to bypass discovery")
+		}
+	})
+}
+
+func newOIDCTestIssuerWithAlg(t *testing.T, key *rsa.PrivateKey, kid, alg string) *httptest.Server {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"issuer":   server.URL,
+			"jwks_uri": server.URL + "/.well-known/jwks",
+		})
+	})
+	mux.HandleFunc("/.well-known/jwks", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{{
+				Kty: "RSA",
+				Use: "sig",
+				Kid: kid,
+				Alg: alg,
+				N:   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+				E:   base64.RawURLEncoding.EncodeToString(bigEndianInt(key.E)),
+			}},
+		})
+	})
+
+	return server
+}
+
+func signedOIDCTokenWithAlg(t *testing.T, key *rsa.PrivateKey, kid string, alg JWTAlgorithm, claims OIDCClaims) string {
+	t.Helper()
+
+	claimsBytes, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headerBytes, err := json.Marshal(jwtHeader{Alg: string(alg), Kid: kid, Typ: "JWT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	header := base64.RawURLEncoding.EncodeToString(headerBytes)
+	payload := base64.RawURLEncoding.EncodeToString(claimsBytes)
+	signingInput := []byte(header + "." + payload)
+
+	var signature []byte
+	switch alg {
+	case JWTAlgRS256:
+		digest := sha256.Sum256(signingInput)
+		signature, err = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	case JWTAlgPS256:
+		digest := sha256.Sum256(signingInput)
+		signature, err = rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA256,
+		})
+	case JWTAlgPS384:
+		digest := sha512.Sum384(signingInput)
+		signature, err = rsa.SignPSS(rand.Reader, key, crypto.SHA384, digest[:], &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA384,
+		})
+	case JWTAlgPS512:
+		digest := sha512.Sum512(signingInput)
+		signature, err = rsa.SignPSS(rand.Reader, key, crypto.SHA512, digest[:], &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA512,
+		})
+	default:
+		t.Fatalf("unsupported test signing algorithm %q", alg)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return header + "." + payload + "." + base64.RawURLEncoding.EncodeToString(signature)
 }

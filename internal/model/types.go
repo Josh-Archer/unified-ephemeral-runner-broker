@@ -106,9 +106,20 @@ type OIDCPolicyConfig struct {
 	AllowedActors []string `yaml:"allowedActors,omitempty" json:"allowedActors,omitempty"`
 }
 
+const DefaultGitHubOIDCIssuer = "https://token.actions.githubusercontent.com"
+
+// OIDCIssuerConfig configures a trusted OIDC issuer and its explicit JWT
+// signature algorithm allowlist.
+type OIDCIssuerConfig struct {
+	Issuer            string   `yaml:"issuer" json:"issuer"`
+	AllowedAlgorithms []string `yaml:"allowedAlgorithms,omitempty" json:"allowedAlgorithms,omitempty"`
+	JWKSURI           string   `yaml:"jwksURI,omitempty" json:"jwksURI,omitempty"`
+}
+
 type BrokerAPIConfig struct {
-	OIDCAudience string           `yaml:"oidcAudience" json:"oidcAudience"`
-	OIDCPolicy   OIDCPolicyConfig `yaml:"oidcPolicy,omitempty" json:"oidcPolicy,omitempty"`
+	OIDCAudience string             `yaml:"oidcAudience" json:"oidcAudience"`
+	OIDCPolicy   OIDCPolicyConfig   `yaml:"oidcPolicy,omitempty" json:"oidcPolicy,omitempty"`
+	OIDCIssuers  []OIDCIssuerConfig `yaml:"oidcIssuers,omitempty" json:"oidcIssuers,omitempty"`
 }
 
 type StateStoreConfig struct {

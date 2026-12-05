@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,17 +29,18 @@ const (
 )
 
 var (
-	ErrMissingBearerToken  = errors.New("missing bearer token")
-	ErrInvalidBearerToken  = errors.New("invalid bearer token")
-	ErrInvalidAudience     = errors.New("invalid oidc audience")
-	ErrInvalidIssuer       = errors.New("invalid oidc issuer")
-	ErrInvalidSubject      = errors.New("missing oidc subject")
-	ErrInvalidToken        = errors.New("invalid oidc token")
-	ErrInvalidSignature    = errors.New("invalid oidc token signature")
-	ErrTokenExpired        = errors.New("expired oidc token")
-	ErrTokenNotValidYet    = errors.New("oidc token not valid yet")
-	ErrOIDCPolicyDenied    = errors.New("oidc identity is not allowed by policy")
-	ErrAllocationForbidden = errors.New("allocation access forbidden")
+	ErrMissingBearerToken   = errors.New("missing bearer token")
+	ErrInvalidBearerToken   = errors.New("invalid bearer token")
+	ErrInvalidAudience      = errors.New("invalid oidc audience")
+	ErrInvalidIssuer        = errors.New("invalid oidc issuer")
+	ErrInvalidSubject       = errors.New("missing oidc subject")
+	ErrInvalidToken         = errors.New("invalid oidc token")
+	ErrUnsupportedAlgorithm = errors.New("unsupported oidc token algorithm")
+	ErrInvalidSignature     = errors.New("invalid oidc token signature")
+	ErrTokenExpired         = errors.New("expired oidc token")
+	ErrTokenNotValidYet     = errors.New("oidc token not valid yet")
+	ErrOIDCPolicyDenied     = errors.New("oidc identity is not allowed by policy")
+	ErrAllocationForbidden  = errors.New("allocation access forbidden")
 )
 
 // OIDCClaims holds verified GitHub Actions OIDC identity claims used for
@@ -94,6 +96,34 @@ func (c OIDCClaims) EffectiveOwner() string {
 	return ""
 }
 
+// JWTAlgorithm identifies a supported asymmetric JWT signature algorithm.
+type JWTAlgorithm string
+
+const (
+	JWTAlgRS256 JWTAlgorithm = "RS256"
+	JWTAlgPS256 JWTAlgorithm = "PS256"
+	JWTAlgPS384 JWTAlgorithm = "PS384"
+	JWTAlgPS512 JWTAlgorithm = "PS512"
+
+	minRSAKeyBits = 2048
+)
+
+// ParseJWTAlgorithm validates that alg is a supported asymmetric RSA JWT
+// signing algorithm. Symmetric algorithms (HS*) and "none" are always rejected.
+func ParseJWTAlgorithm(alg string) (JWTAlgorithm, error) {
+	switch JWTAlgorithm(alg) {
+	case JWTAlgRS256, JWTAlgPS256, JWTAlgPS384, JWTAlgPS512:
+		return JWTAlgorithm(alg), nil
+	default:
+		return "", fmt.Errorf("%w: %w: %q", ErrInvalidToken, ErrUnsupportedAlgorithm, alg)
+	}
+}
+
+type issuerPolicy struct {
+	allowedAlgs map[JWTAlgorithm]struct{}
+	jwksURI     string
+}
+
 type OIDCVerifier struct {
 	client *http.Client
 	now    func() time.Time
@@ -101,6 +131,7 @@ type OIDCVerifier struct {
 	mu        sync.Mutex
 	discovery map[string]cachedDiscovery
 	keys      map[string]cachedJWKS
+	issuers   map[string]issuerPolicy
 }
 
 type cachedDiscovery struct {
@@ -109,6 +140,7 @@ type cachedDiscovery struct {
 }
 
 type cachedJWKS struct {
+	jwksURI string
 	keys    []jwkKey
 	expires time.Time
 }
@@ -120,6 +152,7 @@ type jwtHeader struct {
 }
 
 type discoveryDocument struct {
+	Issuer  string `json:"issuer,omitempty"`
 	JWKSURI string `json:"jwks_uri"`
 }
 
@@ -142,15 +175,115 @@ func NewOIDCVerifier() *OIDCVerifier {
 		now:       time.Now,
 		discovery: make(map[string]cachedDiscovery),
 		keys:      make(map[string]cachedJWKS),
+		issuers:   make(map[string]issuerPolicy),
 	}
 }
 
+// NewOIDCVerifierWithIssuers constructs an OIDCVerifier with explicit per-issuer
+// algorithm allowlists and optional pinned JWKS URIs.
+func NewOIDCVerifierWithIssuers(issuers []model.OIDCIssuerConfig) (*OIDCVerifier, error) {
+	v := NewOIDCVerifier()
+	if err := v.ConfigureIssuers(issuers); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// ConfigureIssuers replaces the verifier's per-issuer algorithm allowlists and
+// optional pinned JWKS URIs.
+func (v *OIDCVerifier) ConfigureIssuers(issuers []model.OIDCIssuerConfig) error {
+	policies, err := buildIssuerPolicies(issuers)
+	if err != nil {
+		return err
+	}
+	v.mu.Lock()
+	v.issuers = policies
+	v.mu.Unlock()
+	return nil
+}
+
+func buildIssuerPolicies(issuers []model.OIDCIssuerConfig) (map[string]issuerPolicy, error) {
+	policies := make(map[string]issuerPolicy, len(issuers))
+	for _, cfg := range issuers {
+		issuer := strings.TrimSpace(cfg.Issuer)
+		if issuer == "" {
+			return nil, fmt.Errorf("%w: empty issuer", ErrInvalidIssuer)
+		}
+		if _, exists := policies[issuer]; exists {
+			return nil, fmt.Errorf("%w: duplicate issuer %q", ErrInvalidIssuer, issuer)
+		}
+		if len(cfg.AllowedAlgorithms) == 0 {
+			return nil, fmt.Errorf("%w: %w: issuer %q has empty algorithm allowlist", ErrInvalidToken, ErrUnsupportedAlgorithm, issuer)
+		}
+		allowed := make(map[JWTAlgorithm]struct{}, len(cfg.AllowedAlgorithms))
+		for _, rawAlg := range cfg.AllowedAlgorithms {
+			alg, err := ParseJWTAlgorithm(rawAlg)
+			if err != nil {
+				return nil, fmt.Errorf("issuer %q: %w", issuer, err)
+			}
+			allowed[alg] = struct{}{}
+		}
+		policies[issuer] = issuerPolicy{
+			allowedAlgs: allowed,
+			jwksURI:     strings.TrimSpace(cfg.JWKSURI),
+		}
+	}
+	return policies, nil
+}
+
 func (v *OIDCVerifier) VerifyToken(ctx context.Context, rawToken string, expectedAudience string, allowedIssuers []string) (OIDCClaims, error) {
+	v.mu.Lock()
+	configured := make(map[string]issuerPolicy, len(v.issuers))
+	for k, p := range v.issuers {
+		configured[k] = p
+	}
+	v.mu.Unlock()
+
+	policies := make(map[string]issuerPolicy, len(allowedIssuers))
+	for _, issuer := range allowedIssuers {
+		if p, ok := configured[issuer]; ok {
+			policies[issuer] = p
+			continue
+		}
+		// Default allowlist for callers that do not pass explicit per-issuer
+		// config (e.g. GitHub Actions OIDC): RS256 only.
+		policies[issuer] = issuerPolicy{
+			allowedAlgs: map[JWTAlgorithm]struct{}{JWTAlgRS256: {}},
+		}
+	}
+	return v.verifyTokenWithPolicies(ctx, rawToken, expectedAudience, allowedIssuers, policies)
+}
+
+// VerifyTokenWithIssuers verifies rawToken against an explicit list of per-issuer
+// configurations, each with its own algorithm allowlist and optional pinned JWKS URI.
+func (v *OIDCVerifier) VerifyTokenWithIssuers(ctx context.Context, rawToken string, expectedAudience string, issuers []model.OIDCIssuerConfig) (OIDCClaims, error) {
+	policies, err := buildIssuerPolicies(issuers)
+	if err != nil {
+		return OIDCClaims{}, err
+	}
+	allowedIssuers := make([]string, 0, len(issuers))
+	for _, cfg := range issuers {
+		allowedIssuers = append(allowedIssuers, strings.TrimSpace(cfg.Issuer))
+	}
+	return v.verifyTokenWithPolicies(ctx, rawToken, expectedAudience, allowedIssuers, policies)
+}
+
+func (v *OIDCVerifier) verifyTokenWithPolicies(
+	ctx context.Context,
+	rawToken string,
+	expectedAudience string,
+	allowedIssuers []string,
+	policies map[string]issuerPolicy,
+) (OIDCClaims, error) {
 	header, claims, signingInput, signature, err := parseJWT(rawToken)
 	if err != nil {
 		return OIDCClaims{}, err
 	}
-	if header.Alg != "RS256" || header.Kid == "" {
+	alg, err := ParseJWTAlgorithm(header.Alg)
+	if err != nil {
+		return OIDCClaims{}, err
+	}
+	if !validOIDCClaimString(header.Kid) {
 		return OIDCClaims{}, ErrInvalidToken
 	}
 	if err := ValidateOIDCClaims(claims, expectedAudience, allowedIssuers); err != nil {
@@ -160,20 +293,31 @@ func (v *OIDCVerifier) VerifyToken(ctx context.Context, rawToken string, expecte
 		return OIDCClaims{}, err
 	}
 
-	jwksURI, err := v.jwksURI(ctx, claims.Iss)
+	policy, ok := policies[claims.Iss]
+	if !ok {
+		return OIDCClaims{}, ErrInvalidIssuer
+	}
+	if _, allowed := policy.allowedAlgs[alg]; !allowed {
+		return OIDCClaims{}, fmt.Errorf("%w: %w: %q not allowed for issuer %q", ErrInvalidToken, ErrUnsupportedAlgorithm, alg, claims.Iss)
+	}
+
+	jwksURI := policy.jwksURI
+	if jwksURI == "" {
+		jwksURI, err = v.jwksURI(ctx, claims.Iss)
+		if err != nil {
+			return OIDCClaims{}, err
+		}
+	}
+	key, err := v.signingKey(ctx, claims.Iss, jwksURI, header.Kid, alg, false)
 	if err != nil {
 		return OIDCClaims{}, err
 	}
-	key, err := v.signingKey(ctx, jwksURI, header.Kid, false)
-	if err != nil {
-		return OIDCClaims{}, err
-	}
-	if err := verifyRS256(signingInput, signature, key); err != nil {
-		key, refreshErr := v.signingKey(ctx, jwksURI, header.Kid, true)
+	if err := verifyRSASignature(alg, signingInput, signature, key); err != nil {
+		key, refreshErr := v.signingKey(ctx, claims.Iss, jwksURI, header.Kid, alg, true)
 		if refreshErr != nil {
 			return OIDCClaims{}, refreshErr
 		}
-		if retryErr := verifyRS256(signingInput, signature, key); retryErr != nil {
+		if retryErr := verifyRSASignature(alg, signingInput, signature, key); retryErr != nil {
 			return OIDCClaims{}, retryErr
 		}
 	}
@@ -191,8 +335,8 @@ func parseJWT(rawToken string) (jwtHeader, OIDCClaims, []byte, []byte, error) {
 	if err != nil {
 		return jwtHeader{}, OIDCClaims{}, nil, nil, fmt.Errorf("%w: decode header: %v", ErrInvalidToken, err)
 	}
-	var header jwtHeader
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
+	header, err := decodeJWTHeader(headerBytes)
+	if err != nil {
 		return jwtHeader{}, OIDCClaims{}, nil, nil, fmt.Errorf("%w: decode header: %v", ErrInvalidToken, err)
 	}
 
@@ -211,6 +355,71 @@ func parseJWT(rawToken string) (jwtHeader, OIDCClaims, []byte, []byte, error) {
 	}
 
 	return header, claims, []byte(parts[0] + "." + parts[1]), signature, nil
+}
+
+func decodeJWTHeader(raw []byte) (jwtHeader, error) {
+	var header jwtHeader
+	if !utf8.Valid(raw) {
+		return header, errors.New("header must be valid UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return header, errors.New("header must be a JSON object")
+	}
+	destinations := map[string]*string{
+		"alg": &header.Alg,
+		"kid": &header.Kid,
+		"typ": &header.Typ,
+	}
+	forbidden := map[string]struct{}{
+		"jwk":  {},
+		"jku":  {},
+		"x5u":  {},
+		"x5c":  {},
+		"crit": {},
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return header, err
+		}
+		name := token.(string)
+		foldedName := strings.ToLower(name)
+		if _, duplicate := seen[foldedName]; duplicate {
+			return header, errors.New("duplicate header field")
+		}
+		seen[foldedName] = struct{}{}
+
+		if _, banned := forbidden[foldedName]; banned {
+			return header, fmt.Errorf("forbidden header field %q", foldedName)
+		}
+
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return header, err
+		}
+		destination, known := destinations[foldedName]
+		if !known {
+			continue
+		}
+		if name != foldedName || bytes.Equal(value, []byte("null")) {
+			return header, fmt.Errorf("invalid %s header field", foldedName)
+		}
+		if err := json.Unmarshal(value, destination); err != nil {
+			return header, fmt.Errorf("invalid %s header field type", name)
+		}
+		if !validOIDCClaimString(*destination) {
+			return header, fmt.Errorf("invalid %s header field value", name)
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return header, errors.New("incomplete header object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return header, errors.New("unexpected data after header object")
+	}
+	return header, nil
 }
 
 func decodeOIDCClaims(payload []byte) (OIDCClaims, error) {
@@ -465,6 +674,9 @@ func (v *OIDCVerifier) jwksURI(ctx context.Context, issuer string) (string, erro
 	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
 		return "", err
 	}
+	if doc.Issuer != "" && doc.Issuer != issuer {
+		return "", fmt.Errorf("%w: discovery issuer mismatch", ErrInvalidIssuer)
+	}
 	if doc.JWKSURI == "" {
 		return "", fmt.Errorf("%w: discovery document missing jwks_uri", ErrInvalidToken)
 	}
@@ -476,8 +688,8 @@ func (v *OIDCVerifier) jwksURI(ctx context.Context, issuer string) (string, erro
 	return doc.JWKSURI, nil
 }
 
-func (v *OIDCVerifier) signingKey(ctx context.Context, jwksURI, kid string, forceRefresh bool) (*rsa.PublicKey, error) {
-	keys, err := v.jwks(ctx, jwksURI, forceRefresh)
+func (v *OIDCVerifier) signingKey(ctx context.Context, issuer, jwksURI, kid string, alg JWTAlgorithm, forceRefresh bool) (*rsa.PublicKey, error) {
+	keys, err := v.jwks(ctx, issuer, jwksURI, forceRefresh)
 	if err != nil {
 		return nil, err
 	}
@@ -485,22 +697,25 @@ func (v *OIDCVerifier) signingKey(ctx context.Context, jwksURI, kid string, forc
 		if key.Kid != kid {
 			continue
 		}
-		if key.Kty != "RSA" || (key.Use != "" && key.Use != "sig") || (key.Alg != "" && key.Alg != "RS256") {
+		if key.Kty != "RSA" || (key.Use != "" && key.Use != "sig") {
 			return nil, ErrInvalidToken
+		}
+		if key.Alg != "" && key.Alg != string(alg) {
+			return nil, fmt.Errorf("%w: %w: jwk alg %q does not match %q", ErrInvalidToken, ErrUnsupportedAlgorithm, key.Alg, alg)
 		}
 		return rsaPublicKey(key)
 	}
 	if !forceRefresh {
-		return v.signingKey(ctx, jwksURI, kid, true)
+		return v.signingKey(ctx, issuer, jwksURI, kid, alg, true)
 	}
 	return nil, fmt.Errorf("%w: signing key not found", ErrInvalidSignature)
 }
 
-func (v *OIDCVerifier) jwks(ctx context.Context, jwksURI string, forceRefresh bool) ([]jwkKey, error) {
+func (v *OIDCVerifier) jwks(ctx context.Context, issuer, jwksURI string, forceRefresh bool) ([]jwkKey, error) {
 	now := v.now()
 
 	v.mu.Lock()
-	if cached, ok := v.keys[jwksURI]; ok && !forceRefresh && now.Before(cached.expires) {
+	if cached, ok := v.keys[issuer]; ok && !forceRefresh && cached.jwksURI == jwksURI && now.Before(cached.expires) {
 		v.mu.Unlock()
 		return cached.keys, nil
 	}
@@ -528,7 +743,7 @@ func (v *OIDCVerifier) jwks(ctx context.Context, jwksURI string, forceRefresh bo
 	}
 
 	v.mu.Lock()
-	v.keys[jwksURI] = cachedJWKS{keys: doc.Keys, expires: now.Add(oidcCacheTTL)}
+	v.keys[issuer] = cachedJWKS{jwksURI: jwksURI, keys: doc.Keys, expires: now.Add(oidcCacheTTL)}
 	v.mu.Unlock()
 
 	return doc.Keys, nil
@@ -550,13 +765,52 @@ func rsaPublicKey(key jwkKey) (*rsa.PublicKey, error) {
 	if exponent == 0 {
 		return nil, fmt.Errorf("%w: invalid rsa exponent", ErrInvalidToken)
 	}
-	return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: exponent}, nil
+	pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: exponent}
+	if pub.N.BitLen() < minRSAKeyBits {
+		return nil, fmt.Errorf("%w: rsa key too small", ErrInvalidToken)
+	}
+	return pub, nil
 }
 
-func verifyRS256(signingInput, signature []byte, key *rsa.PublicKey) error {
-	digest := sha256.Sum256(signingInput)
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+func verifyRSASignature(alg JWTAlgorithm, signingInput, signature []byte, key *rsa.PublicKey) error {
+	if key == nil || key.N == nil || key.N.BitLen() < minRSAKeyBits {
 		return ErrInvalidSignature
 	}
-	return nil
+	switch alg {
+	case JWTAlgRS256:
+		digest := sha256.Sum256(signingInput)
+		if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+			return ErrInvalidSignature
+		}
+		return nil
+	case JWTAlgPS256:
+		digest := sha256.Sum256(signingInput)
+		if err := rsa.VerifyPSS(key, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA256,
+		}); err != nil {
+			return ErrInvalidSignature
+		}
+		return nil
+	case JWTAlgPS384:
+		digest := sha512.Sum384(signingInput)
+		if err := rsa.VerifyPSS(key, crypto.SHA384, digest[:], signature, &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA384,
+		}); err != nil {
+			return ErrInvalidSignature
+		}
+		return nil
+	case JWTAlgPS512:
+		digest := sha512.Sum512(signingInput)
+		if err := rsa.VerifyPSS(key, crypto.SHA512, digest[:], signature, &rsa.PSSOptions{
+			SaltLength: rsa.PSSSaltLengthEqualsHash,
+			Hash:       crypto.SHA512,
+		}); err != nil {
+			return ErrInvalidSignature
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: %w: %q", ErrInvalidToken, ErrUnsupportedAlgorithm, alg)
+	}
 }
