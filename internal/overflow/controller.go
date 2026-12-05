@@ -52,11 +52,13 @@ type Budget interface {
 
 // Controller keeps each managed repository variable in step with its pool.
 type Controller struct {
-	pools  []model.PoolConfig
-	github GitHub
-	allocs Allocations
-	budget Budget
-	logf   func(string, ...any)
+	// Repository variable flips cannot reserve one slot per hosted job.
+	fleetCapped bool
+	pools       []model.PoolConfig
+	github      GitHub
+	allocs      Allocations
+	budget      Budget
+	logf        func(string, ...any)
 
 	mu           sync.Mutex
 	getenv       func(string) string
@@ -97,6 +99,7 @@ func New(cfg model.BrokerConfig, github GitHub, allocs Allocations, budget Budge
 		return nil
 	}
 	return &Controller{
+		fleetCapped:  cfg.Broker.MaxConcurrentRunners > 0,
 		pools:        pools,
 		github:       github,
 		allocs:       allocs,
@@ -141,7 +144,10 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 			if selfHostedOnly {
 				reason = "repository pinned to self-hosted"
 			}
-			if backedUp && !selfHostedOnly {
+			if c.fleetCapped {
+				reason = "hosted jobs cannot reserve fleet capacity"
+			}
+			if backedUp && !selfHostedOnly && !c.fleetCapped {
 				private, err := c.isPrivate(ctx, repository, now)
 				switch {
 				case err != nil:

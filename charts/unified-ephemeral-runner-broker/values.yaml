@@ -89,6 +89,8 @@ config:
       organization: my-org
       runnerGroupPrefix: uecb
   broker:
+    # Shared admission limit across pools, repositories and backends. Zero disables it.
+    maxConcurrentRunners: 0
     defaultPool: full
     defaultJobTimeout: 15m
     # Post-launch budget to register or claim a job. Pools and backends can override it.

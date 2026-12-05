@@ -1465,10 +1465,11 @@ func (s *Service) saveReservedAllocation(allocation model.AllocationStatus, pool
 		backendLimit = limit
 	}
 	group := model.ResolveCapacityGroup(s.cfg, allocation.SelectedBackend)
-	if err := s.store.SaveIfCapacityGroup(allocation, maxRunners, tenantQuota, backendLimit, group.Members, group.Cap); err != nil {
-		return err
-	}
-	return nil
+	return s.store.SaveWithCapacityLimits(allocation, store.CapacityLimits{
+		Fleet:       s.cfg.Broker.MaxConcurrentRunners,
+		PoolBackend: maxRunners, Tenant: tenantQuota, Backend: backendLimit,
+		GroupMembers: group.Members, Group: group.Cap,
+	})
 }
 
 func (s *Service) queueAllocation(ctx context.Context, request model.AllocationRequest, pool model.PoolName, selected model.BackendName, cause error, existing model.AllocationStatus) (model.AllocationStatus, bool) {
@@ -1548,6 +1549,15 @@ func (s *Service) noCapacityCaps(poolName model.PoolName) string {
 	for name := range pool.Backends {
 		names = append(names, string(name))
 	}
+	fleetLimit := s.cfg.Broker.MaxConcurrentRunners
+	fleetUsed := 0
+	if fleetLimit > 0 {
+		var err error
+		fleetUsed, err = s.store.CountFleetActive()
+		if err != nil {
+			return "fleet-capacity-unavailable"
+		}
+	}
 	sort.Strings(names)
 	parts := make([]string, 0, len(names))
 	for _, raw := range names {
@@ -1565,6 +1575,8 @@ func (s *Service) noCapacityCaps(poolName model.PoolName) string {
 		switch {
 		case !cfg.Enabled || !cfg.Healthy:
 			limit = "disabled"
+		case fleetLimit > 0 && fleetUsed >= fleetLimit:
+			limit = fmt.Sprintf("maxConcurrentRunners(%d/%d)", fleetUsed, fleetLimit)
 		case pressureLimit > 0 && shared >= pressureLimit:
 			limit = fmt.Sprintf("pressureLimit(%d/%d)", shared, pressureLimit)
 		case cfg.CrossPoolMaxRunners > 0 && shared >= cfg.CrossPoolMaxRunners:
@@ -2425,7 +2437,8 @@ func (s *Service) createWarmAllocation(pool model.PoolConfig, backendName model.
 		Metadata:        map[string]string{backend.MetadataLaunchModeKey: launchModeWarm},
 		Tenant:          "",
 		PriorityClass:   "",
-		ExpiresAt:       now.Add(ttl),
+		CreatedAt:       now,
+		ExpiresAt:       now.Add(request.JobTimeout),
 		State:           model.StateReserved,
 	}
 
@@ -2435,9 +2448,15 @@ func (s *Service) createWarmAllocation(pool model.PoolConfig, backendName model.
 		return fmt.Errorf("backend implementation missing: %s", backendName)
 	}
 
+	// Persist the reservation before the provider can start a runner.
+	if err := s.saveReservedAllocation(allocation, pool); err != nil {
+		s.release(context.Background(), pool, backendName, allocation)
+		return err
+	}
+
 	provisioned, err := backendImpl.Provision(context.Background(), request, allocation)
 	if err != nil {
-		s.release(context.Background(), pool, backendName, allocation)
+		s.abandonReservedAllocation(context.Background(), pool, allocation, model.StateFailed, err.Error())
 		s.recordBackendFailure(pool, backendName, err, now)
 		return err
 	}
@@ -2457,7 +2476,20 @@ func (s *Service) createWarmAllocation(pool model.PoolConfig, backendName model.
 		registered := now
 		allocation.RegisteredAt = &registered
 	}
-	_ = s.store.Save(allocation)
+	_, saved, err := s.store.UpdateAllocation(allocation.ID, func(current *model.AllocationStatus) bool {
+		if current.State != model.StateReserved {
+			return false
+		}
+		*current = allocation
+		return true
+	})
+	if err != nil || !saved {
+		s.cleanupAllocation(context.Background(), allocation)
+		if err != nil {
+			return err
+		}
+		return ErrAllocationCanceled
+	}
 	return nil
 }
 

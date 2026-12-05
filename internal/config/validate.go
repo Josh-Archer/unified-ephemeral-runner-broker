@@ -30,6 +30,9 @@ const (
 // Partition turns those into disabled pools. Process-wide failures
 // (state store, auth, broker-level settings) stay fatal.
 func validateAll(cfg model.BrokerConfig) error {
+	if cfg.Broker.MaxConcurrentRunners < 0 {
+		return fmt.Errorf("broker.maxConcurrentRunners must be non-negative")
+	}
 	if err := validateStateStore(cfg.Broker.StateStore); err != nil {
 		return err
 	}

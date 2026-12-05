@@ -154,6 +154,9 @@ type AdmissionQueueConfig struct {
 const DefaultRegistrationTimeout = 20 * time.Minute
 
 type BrokerRuntimeConfig struct {
+	// MaxConcurrentRunners caps broker-managed reservations across all pools and repositories.
+	// Zero leaves the fleet uncapped.
+	MaxConcurrentRunners int           `yaml:"maxConcurrentRunners,omitempty" json:"maxConcurrentRunners,omitempty"`
 	DefaultPool          PoolName      `yaml:"defaultPool" json:"defaultPool"`
 	DefaultJobTimeout    time.Duration `yaml:"defaultJobTimeout" json:"defaultJobTimeout"`
 	AllowUnauthenticated bool          `yaml:"allowUnauthenticated" json:"allowUnauthenticated"`

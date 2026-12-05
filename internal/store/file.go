@@ -201,12 +201,21 @@ func (f *File) SaveIfCapacity(status model.AllocationStatus, maxRunners int, ten
 }
 
 func (f *File) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int, groupMembers []model.BackendName, groupCap int) error {
+	return f.SaveWithCapacityLimits(status, CapacityLimits{
+		PoolBackend: maxRunners, Tenant: tenantQuota, Backend: backendLimit, Group: groupCap, GroupMembers: groupMembers,
+	})
+}
+
+func (f *File) SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := validateAllocationID(status.ID); err != nil {
 		return err
 	}
-	if err := capacityAllowedGroup(f.allocations, status, maxRunners, tenantQuota, backendLimit, groupMembers, groupCap); err != nil {
+	if limits.Fleet > 0 && countFleetActive(f.allocations, status.ID) >= limits.Fleet {
+		return ErrNoCapacity
+	}
+	if err := capacityAllowedGroup(f.allocations, status, limits.PoolBackend, limits.Tenant, limits.Backend, limits.GroupMembers, limits.Group); err != nil {
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
@@ -220,6 +229,12 @@ func (f *File) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int
 		return err
 	}
 	return nil
+}
+
+func (f *File) CountFleetActive() (int, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return countFleetActive(f.allocations, ""), nil
 }
 
 func (f *File) CountActive(pool model.PoolName, backend model.BackendName) int {

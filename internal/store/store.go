@@ -63,6 +63,10 @@ type Store interface {
 	// groupMembers (reserved|ready|warm, excluding this id). groupCap <= 0
 	// disables the extra check so callers can always use this method.
 	SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int, groupMembers []model.BackendName, groupCap int) error
+	// SaveWithCapacityLimits atomically admits a reservation under both fleet
+	// and existing backend, tenant and group limits.
+	SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error
+	CountFleetActive() (int, error)
 
 	// CountActive returns the number of scheduler-accounted allocations for pool/backend.
 	CountActive(pool model.PoolName, backend model.BackendName) int
@@ -287,6 +291,26 @@ func countBackendActiveLocked(allocations map[string]model.AllocationStatus, bac
 			continue
 		}
 		if isSchedulerAccountedState(status.State) {
+			count++
+		}
+	}
+	return count
+}
+
+// CapacityLimits defines upper bounds for one reservation. Zero disables a bound.
+type CapacityLimits struct {
+	Fleet        int
+	PoolBackend  int
+	Tenant       int
+	Backend      int
+	Group        int
+	GroupMembers []model.BackendName
+}
+
+func countFleetActive(allocations map[string]model.AllocationStatus, excludeID string) int {
+	count := 0
+	for id, status := range allocations {
+		if id != excludeID && isSchedulerAccountedState(status.State) {
 			count++
 		}
 	}

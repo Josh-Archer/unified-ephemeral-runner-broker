@@ -13,6 +13,7 @@ data:
         organization: {{ .Values.config.github.scope.organization }}
         runnerGroupPrefix: {{ .Values.config.github.scope.runnerGroupPrefix }}
     broker:
+      maxConcurrentRunners: {{ .Values.config.broker.maxConcurrentRunners | default 0 }}
       defaultPool: {{ .Values.config.broker.defaultPool }}
       defaultJobTimeout: {{ .Values.config.broker.defaultJobTimeout }}
       {{- with .Values.config.broker.registrationTimeout }}
