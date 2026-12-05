@@ -249,7 +249,7 @@ func executionJob(status model.AllocationStatus) int64 {
 	return id
 }
 
-func copyWorkflowMetadata(status *model.AllocationStatus) {
+func copyAllocationMetadata(status *model.AllocationStatus) {
 	metadata := make(map[string]string, len(status.Metadata)+1)
 	for key, value := range status.Metadata {
 		metadata[key] = value
@@ -308,20 +308,32 @@ func (s *Service) executionAllocation(jobID int64, runner WorkflowJobRunner) (mo
 	return chosen, found
 }
 
-func (s *Service) bindWorkflowExecution(status model.AllocationStatus, jobID int64) (model.AllocationStatus, error) {
-	if executionJob(status) == jobID {
+func (s *Service) bindWorkflowExecution(status model.AllocationStatus, jobID int64, claim bool) (model.AllocationStatus, error) {
+	if !claim && executionJob(status) == jobID {
 		return status, nil
 	}
-	copyWorkflowMetadata(&status)
-	status.Metadata[executionJobKey] = strconv.FormatInt(jobID, 10)
-	saved, err := s.store.SaveIfState(status, status.State)
+	now := s.now()
+	updated, saved, err := s.store.UpdateAllocation(status.ID, func(current *model.AllocationStatus) bool {
+		if isTerminalAllocationState(current.State) {
+			return false
+		}
+		if bound := executionJob(*current); bound != 0 && bound != jobID {
+			return false
+		}
+		copyAllocationMetadata(current)
+		current.Metadata[executionJobKey] = strconv.FormatInt(jobID, 10)
+		if claim {
+			stampRunnerEvidence(current, now, true)
+		}
+		return true
+	})
 	if err != nil {
 		return status, err
 	}
 	if !saved {
 		return status, ErrAllocationAlreadyCompleted
 	}
-	return status, nil
+	return updated, nil
 }
 
 // recordDemandConclusion records completion independently of runner ownership.
@@ -331,9 +343,14 @@ func (s *Service) recordDemandConclusion(jobID int64, repository, conclusion str
 	if !found || !s.allocationServesRepository(origin, repository) {
 		return nil
 	}
-	copyWorkflowMetadata(&origin)
-	origin.Metadata[deferredConclusionKey] = conclusion
-	_, err := s.store.SaveIfState(origin, origin.State)
+	_, _, err := s.store.UpdateAllocation(origin.ID, func(current *model.AllocationStatus) bool {
+		if current.State != origin.State {
+			return false
+		}
+		copyAllocationMetadata(current)
+		current.Metadata[deferredConclusionKey] = conclusion
+		return true
+	})
 	return err
 }
 
@@ -397,7 +414,7 @@ func (s *Service) FinalizeWorkflowJob(ctx context.Context, jobID int64, conclusi
 		if isTerminalAllocationState(status.State) {
 			return status, true, nil
 		}
-		status, err = s.bindWorkflowExecution(status, jobID)
+		status, err = s.bindWorkflowExecution(status, jobID, false)
 		if err != nil {
 			return status, true, err
 		}
@@ -491,23 +508,9 @@ func (s *Service) ClaimWorkflowJob(ctx context.Context, jobID int64, runnerName 
 	if isTerminalAllocationState(status.State) {
 		return status, true, nil
 	}
-	status, err = s.bindWorkflowExecution(status, jobID)
+	status, err = s.bindWorkflowExecution(status, jobID, true)
 	if err != nil {
 		return status, true, err
-	}
-	now := s.now()
-	if status.ClaimedAt == nil || status.ClaimedAt.IsZero() {
-		status.ClaimedAt = &now
-	}
-	if status.RegisteredAt == nil || status.RegisteredAt.IsZero() {
-		status.RegisteredAt = &now
-	}
-	saved, err := s.store.SaveIfState(status, status.State)
-	if err != nil {
-		return status, true, err
-	}
-	if !saved {
-		return status, true, ErrAllocationAlreadyCompleted
 	}
 	s.recordRegistrationSuccess(status.Pool, status.SelectedBackend)
 	claimed := status

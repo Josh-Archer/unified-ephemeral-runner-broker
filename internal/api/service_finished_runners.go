@@ -208,21 +208,20 @@ func (s *Service) markRunningRunnerRegistered(ctx context.Context, backendName m
 		})
 		return
 	}
-	updated, ok := s.store.Get(id)
-	if ok {
-		if updated.Metadata == nil {
-			updated.Metadata = map[string]string{}
+	_, _, err := s.store.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if !isActiveAllocationState(current.State) || current.Metadata[registeredViaMetadataKey] != "" {
+			return false
 		}
-		if updated.Metadata[registeredViaMetadataKey] == "" {
-			updated.Metadata[registeredViaMetadataKey] = registeredViaRunnerRunning
-			if _, err := s.store.SaveIfState(updated, updated.State); err != nil {
-				logAllocationEvent(ctx, "running_runner_register_stamp_failed", map[string]string{
-					"allocation_id": allocationIDLabel(id),
-					"backend":       string(backendName),
-					"error":         err.Error(),
-				})
-			}
-		}
+		copyAllocationMetadata(current)
+		current.Metadata[registeredViaMetadataKey] = registeredViaRunnerRunning
+		return true
+	})
+	if err != nil {
+		logAllocationEvent(ctx, "running_runner_register_stamp_failed", map[string]string{
+			"allocation_id": allocationIDLabel(id),
+			"backend":       string(backendName),
+			"error":         err.Error(),
+		})
 	}
 	logAllocationEvent(ctx, "running_runner_registered", map[string]string{
 		"allocation_id": allocationIDLabel(id),

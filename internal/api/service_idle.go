@@ -188,26 +188,21 @@ func idleClock(status model.AllocationStatus, now time.Time) time.Time {
 }
 
 func (s *Service) stampIdleSince(id string, start time.Time) (model.AllocationStatus, bool) {
-	status, ok := s.store.Get(id)
-	if !ok || !isActiveAllocationState(status.State) || status.IsClaimed() {
-		return status, false
-	}
-	if status.IdleSince != nil && !status.IdleSince.IsZero() {
-		return status, true
-	}
-	stamp := start
-	status.IdleSince = &stamp
-	saved, err := s.store.SaveIfState(status, status.State)
-	if err != nil || !saved {
-		if err != nil {
-			logAllocationEvent(context.Background(), "idle_since_save_failed", map[string]string{
-				"allocation_id": allocationIDLabel(id),
-				"error":         err.Error(),
-			})
+	status, _, err := s.store.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if !isActiveAllocationState(current.State) || current.IsClaimed() ||
+			(current.IdleSince != nil && !current.IdleSince.IsZero()) {
+			return false
 		}
-		return status, false
+		current.IdleSince = &start
+		return true
+	})
+	if err != nil {
+		logAllocationEvent(context.Background(), "idle_since_save_failed", map[string]string{
+			"allocation_id": allocationIDLabel(id),
+			"error":         err.Error(),
+		})
 	}
-	return status, true
+	return status, isActiveAllocationState(status.State) && !status.IsClaimed()
 }
 
 func (s *Service) claimBusyRunner(ctx context.Context, status model.AllocationStatus) {

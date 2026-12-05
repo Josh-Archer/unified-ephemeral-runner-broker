@@ -547,9 +547,28 @@ func moduleRoot() string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
 }
 
+// syncBuffer lets the test read broker logs while exec's copier goroutine is
+// still appending to them.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type brokerProc struct {
 	cmd  *exec.Cmd
-	logs *bytes.Buffer
+	logs *syncBuffer
 	done chan struct{}
 	err  error
 }
@@ -564,7 +583,7 @@ func startBrokerPath(t *testing.T, configPath, addr string) *brokerProc {
 	cmd := exec.Command(brokerBinary(t))
 	cmd.Env = brokerEnv(configPath, addr)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	logs := &bytes.Buffer{}
+	logs := &syncBuffer{}
 	cmd.Stdout = logs
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {

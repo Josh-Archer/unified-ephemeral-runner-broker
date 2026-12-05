@@ -346,7 +346,9 @@ broker:
 
 #### Registration, idle, and claim timeouts
 
-`registrationTimeout` (default `10m`, overridable per backend) expires a dynamic allocation that never registers and never claims, with reason `unregistered`. Static-label backends (such as pre-registered Azure VMs) are already registered, so the same window expires them with reason `unclaimed` when no job claims the label.
+The `registrationTimeout` starts when the broker records `allocation_ready` after a successful launch. The default is `20m`. Set `broker.registrationTimeout` to change the broker-wide default. Override it with `pools[].registrationTimeout`, `pools[].backends.<name>.registrationTimeout`, or the allocation request's `registration_timeout`, in order of increasing precedence. Zero inherits the next default.
+
+Dynamic allocations without registration or claim evidence expire with reason `unregistered`. Static labels (such as pre-registered Azure VMs) expire with reason `unclaimed` if no job claims them in that window. Expiries within the first 60 seconds after launch do not contribute to the registration penalty or circuit breaker. The independent `job_timeout` can elapse first and also covers existing allocations created before the broker stored `ready_at`.
 
 `idleTimeout` (default `10m` when unset, overridable per backend) expires an ephemeral allocation whose runner registered but took no job. The broker deregisters the runner, deletes it, and drops the allocation from `maxRunners` and `crossPoolMaxRunners`. Reason is `idle`. A negative `idleTimeout` disables that reaper. Zero uses the 10 minute default. Static labels keep using `registrationTimeout`. Warm runners keep using `warmTTL`.
 

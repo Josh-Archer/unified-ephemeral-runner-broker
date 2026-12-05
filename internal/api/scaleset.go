@@ -184,14 +184,12 @@ func (s *Service) stampScaleSet(status model.AllocationStatus, name string) {
 	if status.ID == "" {
 		return
 	}
-	metadata := make(map[string]string, len(status.Metadata)+2)
-	for key, value := range status.Metadata {
-		metadata[key] = value
-	}
-	metadata["demand_source"] = scaleSetDemandSource
-	metadata[scaleSetMetadataKey] = name
-	status.Metadata = metadata
-	_ = s.store.Save(status)
+	_, _, _ = s.store.UpdateAllocation(status.ID, func(current *model.AllocationStatus) bool {
+		copyAllocationMetadata(current)
+		current.Metadata["demand_source"] = scaleSetDemandSource
+		current.Metadata[scaleSetMetadataKey] = name
+		return true
+	})
 }
 
 func scaleSetMaxRunners(pool model.PoolConfig) int {

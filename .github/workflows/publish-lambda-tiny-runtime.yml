@@ -1,0 +1,248 @@
+name: Publish Lambda Tiny Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Unique Tiny release version (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      source_commit:
+        description: Exact 40-hex reviewed main commit to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/josh-archer/uecb-lambda-tiny
+  SYFT_VERSION: v1.48.0
+  DOCKER_BUILD_RECORD_RETENTION_DAYS: 3
+
+concurrency:
+  group: publish-immutable-lambda-tiny
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ github.repository == 'Josh-Archer/unified-ephemeral-runner-broker' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.UECB_LAMBDA_TINY_PUBLISH_APPROVED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Validate reviewed source and release version
+        id: release
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ inputs.source_commit }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ && "$EXPECTED_COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && ${#RELEASE_VERSION} -le 40 ]]
+          echo "tag=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Test layout and bootstrap contracts
+        run: python3 -m unittest discover -s examples/lambda-tiny -p 'test_*.py'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Compose Dockerfile from reviewed repository source
+        run: |
+          { cat Dockerfile.lambda; printf '\n'; cat examples/lambda-tiny/Dockerfile; } > "$RUNNER_TEMP/Dockerfile.lambda-tiny"
+      - name: Build locally without publishing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ${{ runner.temp }}/Dockerfile.lambda-tiny
+          platforms: linux/amd64
+          tags: local/uecb-lambda-tiny:qa
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+      - name: Verify the real image with capped scratch and no network
+        run: |
+          docker run --rm --pull=never --platform linux/amd64 --network none --read-only \
+            --memory 1024m --cpus 0.6 --user 1000:1000 --cap-drop ALL \
+            --security-opt no-new-privileges --ulimit core=0:0 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=512000000,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/examples/lambda-tiny,dst=/fixture,readonly" \
+            --entrypoint /usr/bin/python3 local/uecb-lambda-tiny:qa -B /fixture/verify_image.py
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the exact verified image under a new tag
+        id: push
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ref="$IMAGE_NAME:$RELEASE_TAG"
+          if message="$(docker buildx imagetools inspect "$ref" 2>&1)"; then
+            echo "::error::Refusing to replace an existing Tiny release tag"
+            exit 1
+          elif [[ "$message" != "ERROR: $ref: not found" && "$message" != "ERROR: failed to resolve source metadata for $ref: $ref: not found" ]]; then
+            echo "::error::Could not establish that the release tag is absent"
+            exit 1
+          fi
+          config_digest="$(docker image inspect --format '{{.Id}}' local/uecb-lambda-tiny:qa)"
+          [[ "$config_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "config_digest=$config_digest" >> "$GITHUB_OUTPUT"
+          docker image tag local/uecb-lambda-tiny:qa "$ref"
+          docker image push "$ref" | tee "$RUNNER_TEMP/tiny-registry-push.log"
+          digest="$(sed -nE 's/^.* digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/tiny-registry-push.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Capture image identity
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="${IMAGE_NAME}"
+          digest="${{ steps.push.outputs.digest }}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Missing or invalid build digest: '${digest}'" >&2
+            exit 1
+          fi
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "ref=${name}@${digest}" >> "${GITHUB_OUTPUT}"
+          echo "tag_ref=${name}:${{ steps.release.outputs.tag }}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify Lambda-compatible image manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          image="${{ steps.image.outputs.tag_ref }}"
+          raw="$(docker buildx imagetools inspect --raw "${image}")"
+          media_type="$(printf '%s' "${raw}" | jq -r '.mediaType')"
+
+          if [ "${media_type}" != "application/vnd.docker.distribution.manifest.v2+json" ]; then
+            echo "Invalid Lambda manifest media type: ${media_type}" >&2
+            printf '%s\n' "${raw}" >&2
+            exit 1
+          fi
+
+          if printf '%s' "${raw}" | jq -e 'has("manifests")' >/dev/null; then
+            echo "Unexpected multi-manifest payload for Lambda image." >&2
+            printf '%s\n' "${raw}" >&2
+            exit 1
+          fi
+
+      - name: Generate SPDX SBOM for image
+        id: sbom
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          format: spdx-json
+          artifact-name: uecb-lambda-tiny-${{ steps.release.outputs.tag }}.spdx.json
+          output-file: ${{ runner.temp }}/uecb-lambda-tiny.spdx.json
+          upload-release-assets: false
+          upload-artifact-retention: 7
+          syft-version: ${{ env.SYFT_VERSION }}
+
+      # Preserve package inventory while keeping the signed predicate below 16 MiB.
+      - name: Compact SBOM for attestation size limit
+        shell: bash
+        env:
+          SBOM_PATH: ${{ runner.temp }}/uecb-lambda-tiny.spdx.json
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          path = pathlib.Path(os.environ["SBOM_PATH"])
+          data = json.loads(path.read_text(encoding="utf-8"))
+          before = path.stat().st_size
+          data.pop("files", None)
+          relationships = data.get("relationships")
+          if isinstance(relationships, list):
+              data["relationships"] = [
+                  rel
+                  for rel in relationships
+                  if not str(rel.get("spdxElementId", "")).startswith("SPDXRef-File")
+                  and not str(rel.get("relatedSpdxElement", "")).startswith("SPDXRef-File")
+              ]
+          path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+          after = path.stat().st_size
+          limit = 16 * 1024 * 1024
+          print(f"SBOM size before compact={before} after={after} limit={limit}")
+          if after > limit:
+              raise SystemExit(f"SBOM still exceeds attestation limit after compact: {after}")
+          PY
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          # Registry referrers do not rewrite the subject Docker v2 manifest.
+          push-to-registry: true
+          # Storage records require org-owned repos; keep least-privilege.
+          create-storage-record: false
+
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/uecb-lambda-tiny.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      # Re-check after registry referrer attach so Lambda stays single-manifest.
+      - name: Re-verify Lambda manifest after attestations
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          image="${{ steps.image.outputs.tag_ref }}"
+          expected="${{ steps.image.outputs.digest }}"
+          raw="$(docker buildx imagetools inspect --raw "${image}")"
+          media_type="$(printf '%s' "${raw}" | jq -r '.mediaType')"
+
+          if [ "${media_type}" != "application/vnd.docker.distribution.manifest.v2+json" ]; then
+            echo "Lambda manifest media type changed after attestations: ${media_type}" >&2
+            printf '%s\n' "${raw}" >&2
+            exit 1
+          fi
+
+          if printf '%s' "${raw}" | jq -e 'has("manifests")' >/dev/null; then
+            echo "Lambda image became multi-manifest after attestations." >&2
+            printf '%s\n' "${raw}" >&2
+            exit 1
+          fi
+
+          # Subject digest is the sha256 of the raw manifest bytes.
+          digest="sha256:$(docker buildx imagetools inspect --raw "${image}" | sha256sum | awk '{print $1}')"
+          if [ "${digest}" != "${expected}" ]; then
+            echo "Lambda tag digest drifted after attestations: got ${digest}, expected ${expected}" >&2
+            exit 1
+          fi
+
+      - name: Record immutable release reference
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          printf 'Verified Lambda Tiny release: `%s`\n' "$IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"

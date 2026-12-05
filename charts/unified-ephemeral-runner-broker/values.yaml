@@ -91,9 +91,8 @@ config:
   broker:
     defaultPool: full
     defaultJobTimeout: 15m
-    # Optional timeout before an unused runner slot expires if the runner never
-    # registers or claims the job (defaults to 10m).
-    registrationTimeout: 10m
+    # Post-launch budget to register or claim a job. Pools and backends can override it.
+    registrationTimeout: 20m
     # How long a registered ephemeral runner may sit without a job before the
     # broker deregisters it, deletes it, and frees maxRunners /
     # crossPoolMaxRunners. Unset or zero uses 10m in the broker. Negative disables.

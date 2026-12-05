@@ -3,6 +3,7 @@ package scaleset
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,19 +58,29 @@ func (f *fakeClient) AcquireJobs(context.Context, []int64) ([]int64, error) {
 }
 
 type scriptScaler struct {
+	mu     sync.Mutex
 	seen   []*Message
 	failOn int
 	cancel context.CancelFunc
 	calls  int
 }
 
+func (s *scriptScaler) seenMessages() []*Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*Message(nil), s.seen...)
+}
+
 func (s *scriptScaler) Scale(ctx context.Context, msg *Message) error {
+	s.mu.Lock()
 	s.calls++
 	s.seen = append(s.seen, msg)
+	calls := s.calls
+	s.mu.Unlock()
 	if s.cancel != nil && msg != nil && msg.MessageID != InitialMessageID {
 		s.cancel()
 	}
-	if s.failOn > 0 && s.calls == s.failOn {
+	if s.failOn > 0 && calls == s.failOn {
 		return errors.New("scale failed")
 	}
 	return nil
@@ -95,15 +106,16 @@ func TestListenerScalesInitialStatisticsBeforePolling(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- listener.Run(ctx, scaler) }()
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(scaler.seen) == 0 {
+	for time.Now().Before(deadline) && len(scaler.seenMessages()) == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err=%v", err)
 	}
-	if len(scaler.seen) == 0 || scaler.seen[0].MessageID != InitialMessageID || scaler.seen[0].Statistics.TotalAssignedJobs != 3 {
-		t.Fatalf("initial message = %+v", scaler.seen)
+	seen := scaler.seenMessages()
+	if len(seen) == 0 || seen[0].MessageID != InitialMessageID || seen[0].Statistics.TotalAssignedJobs != 3 {
+		t.Fatalf("initial message = %+v", seen)
 	}
 	if len(client.deleted) != 0 {
 		t.Fatalf("initial message was acked: %v", client.deleted)
