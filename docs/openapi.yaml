@@ -357,10 +357,10 @@ components:
               description: Nanoseconds
         registration_timeout:
           description: |
-            Optional timeout duration for the runner to register or claim the
-            job before an unused slot is released (for example `10m`). Numeric
-            nanosecond integers are also accepted. When omitted, the backend or
-            broker default is used.
+            Optional post-launch duration for the runner to register or claim
+            the job before an unused slot is released. Numeric nanosecond
+            integers are also accepted. When omitted, the backend, pool, or
+            broker setting applies. The broker default is 20m.
           oneOf:
             - type: string
               example: 10m
@@ -452,6 +452,10 @@ components:
           type: string
           format: date-time
           description: Timestamp when the allocation was created
+        ready_at:
+          type: string
+          format: date-time
+          description: Timestamp when the allocation became ready and the registration window started
         registered_at:
           type: string
           format: date-time

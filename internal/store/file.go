@@ -96,7 +96,7 @@ func (f *File) Save(status model.AllocationStatus) error {
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status
+	f.allocations[status.ID] = status.Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev
@@ -127,7 +127,7 @@ func (f *File) Get(id string) (model.AllocationStatus, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	status, ok := f.allocations[id]
-	return status, ok
+	return status.Clone(), ok
 }
 
 func (f *File) List() []model.AllocationStatus {
@@ -136,62 +136,64 @@ func (f *File) List() []model.AllocationStatus {
 
 	result := make([]model.AllocationStatus, 0, len(f.allocations))
 	for _, status := range f.allocations {
-		result = append(result, status)
+		result = append(result, status.Clone())
 	}
 	return result
 }
 
 func (f *File) MarkState(id string, state model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	status, ok := f.allocations[id]
-	if !ok {
-		return model.AllocationStatus{}, false
-	}
-
-	previous := status
-	status = applyMarkState(previous, state, now, message)
-	f.allocations[id] = status
-	if err := f.persistAllocationLocked(id); err != nil {
-		f.allocations[id] = previous
-		return model.AllocationStatus{}, false
-	}
-	return status, true
+	status, saved, _ := f.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		*current = applyMarkState(*current, state, now, message)
+		return true
+	})
+	return status, saved
 }
 
 func (f *File) CompareAndMarkState(id string, expectedFrom model.AllocationState, to model.AllocationState, now time.Time, message string) (model.AllocationStatus, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	status, ok := f.allocations[id]
-	if !ok || status.State != expectedFrom {
-		return model.AllocationStatus{}, false
-	}
-	previous := status
-	status = applyMarkState(previous, to, now, message)
-	f.allocations[id] = status
-	if err := f.persistAllocationLocked(id); err != nil {
-		f.allocations[id] = previous
+	status, saved, _ := f.UpdateAllocation(id, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = applyMarkState(*current, to, now, message)
+		return true
+	})
+	if !saved {
 		return model.AllocationStatus{}, false
 	}
 	return status, true
 }
 
 func (f *File) SaveIfState(status model.AllocationStatus, expectedFrom model.AllocationState) (bool, error) {
+	_, saved, err := f.UpdateAllocation(status.ID, func(current *model.AllocationStatus) bool {
+		if current.State != expectedFrom {
+			return false
+		}
+		*current = status
+		return true
+	})
+	return saved, err
+}
+
+func (f *File) UpdateAllocation(id string, update func(*model.AllocationStatus) bool) (model.AllocationStatus, bool, error) {
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	current, ok := f.allocations[status.ID]
-	if !ok || current.State != expectedFrom {
-		return false, nil
+	current, ok := f.allocations[id]
+	if !ok {
+		return model.AllocationStatus{}, false, nil
 	}
-	f.allocations[status.ID] = status
-	if err := f.persistAllocationLocked(status.ID); err != nil {
-		f.allocations[status.ID] = current
-		return false, err
+	status := current.Clone()
+	if !update(&status) {
+		return current.Clone(), false, nil
 	}
-	return true, nil
+	f.allocations[id] = status.Clone()
+
+	if err := f.persistAllocationLocked(id); err != nil {
+		f.allocations[id] = current
+		return model.AllocationStatus{}, false, err
+	}
+	return status, true, nil
 }
 
 func (f *File) SaveIfCapacity(status model.AllocationStatus, maxRunners int, tenantQuota int, backendLimit int) error {
@@ -208,7 +210,7 @@ func (f *File) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners int
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status
+	f.allocations[status.ID] = status.Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev

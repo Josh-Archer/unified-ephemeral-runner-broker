@@ -340,6 +340,12 @@ func TestValidateRegistrationTimeoutAndBackendLimits(t *testing.T) {
 		t.Fatal("negative broker.registrationTimeout should be rejected")
 	}
 
+	negPoolReg := Default()
+	negPoolReg.Pools[0].RegistrationTimeout = -1
+	if err := Validate(negPoolReg); err == nil || !strings.Contains(err.Error(), "pools[full].registrationTimeout") {
+		t.Fatalf("expected validation error for negative pool registration timeout, got %v", err)
+	}
+
 	negLimit := cfg
 	negLimit.Broker.BackendLimits = map[model.BackendName]int{model.BackendAzureVM: -1}
 	if err := Validate(negLimit); err == nil {
