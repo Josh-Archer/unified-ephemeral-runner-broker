@@ -89,6 +89,24 @@ class EntrypointTests(unittest.TestCase):
         actual = self._runner_environment()
         self.assertEqual({key: actual[key] for key in markers}, markers)
 
+    def test_cloud_run_temp_lives_on_the_runner_workspace_filesystem(self):
+        completed = self._run(UECB_JIT_CONFIG=JIT, UECB_PROVIDER="cloud-run")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        env = self._runner_environment()
+        expected = str(self.root / "tmp")
+        self.assertEqual(env["TMPDIR"], expected)
+        self.assertEqual(env["RUNNER_TEMP"], expected)
+        self.assertTrue(Path(expected).is_dir())
+
+    def test_non_cloud_run_providers_leave_temp_unset(self):
+        completed = self._run(UECB_JIT_CONFIG=JIT, UECB_PROVIDER="lambda")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        env = self._runner_environment()
+        self.assertNotIn("TMPDIR", env)
+        self.assertNotIn("RUNNER_TEMP", env)
+
     def test_requires_a_jit_config(self):
         completed = self._run()
 

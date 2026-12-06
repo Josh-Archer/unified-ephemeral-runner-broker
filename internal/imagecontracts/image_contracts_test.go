@@ -41,6 +41,7 @@ func TestProviderImagesAreOwnedByRunnerRepo(t *testing.T) {
 		},
 		"Dockerfile.cloud-run": {
 			"COPY docker/launcher/entrypoint.sh /bootstrap/entrypoint.sh",
+			"openssh-client",
 			"nodejs",
 			"NODE_MAJOR=24",
 			"https://deb.nodesource.com/setup_${NODE_MAJOR}.x",
