@@ -361,16 +361,26 @@ type QualityAwareWeights struct {
 }
 
 type TierRoutingConfig struct {
-	Enabled          bool                                  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	RefreshInterval  time.Duration                         `yaml:"refreshInterval,omitempty" json:"refreshInterval,omitempty"`
-	StaleAfter       time.Duration                         `yaml:"staleAfter,omitempty" json:"staleAfter,omitempty"`
-	FailureMode      string                                `yaml:"failureMode,omitempty" json:"failureMode,omitempty"`
-	FallbackBackends []BackendName                         `yaml:"fallbackBackends,omitempty" json:"fallbackBackends,omitempty"`
-	Prometheus       TierPrometheusConfig                  `yaml:"prometheus,omitempty" json:"prometheus,omitempty"`
-	Providers        map[string]TierProviderConfig         `yaml:"providers,omitempty" json:"providers,omitempty"`
-	RunnerLimits     map[BackendName]TierRunnerLimitConfig `yaml:"runnerLimits,omitempty" json:"runnerLimits,omitempty"`
-	ProviderRules    []ProviderTierRuleConfig              `yaml:"providerRules,omitempty" json:"providerRules,omitempty"`
-	RefreshOnStartup bool                                  `yaml:"refreshOnStartup,omitempty" json:"refreshOnStartup,omitempty"`
+	Enabled          bool                 `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	RefreshInterval  time.Duration        `yaml:"refreshInterval,omitempty" json:"refreshInterval,omitempty"`
+	StaleAfter       time.Duration        `yaml:"staleAfter,omitempty" json:"staleAfter,omitempty"`
+	FailureMode      string               `yaml:"failureMode,omitempty" json:"failureMode,omitempty"`
+	FallbackBackends []BackendName        `yaml:"fallbackBackends,omitempty" json:"fallbackBackends,omitempty"`
+	Prometheus       TierPrometheusConfig `yaml:"prometheus,omitempty" json:"prometheus,omitempty"`
+	// BackendAdmissionChecks apply to the named service across all pools.
+	// All evidence checks must pass before an allocation; none override tier,
+	// spend, or launch-limit policy.
+	BackendAdmissionChecks map[BackendName][]TierAdmissionCheckConfig `yaml:"backendAdmissionChecks,omitempty" json:"backendAdmissionChecks,omitempty"`
+	Providers              map[string]TierProviderConfig              `yaml:"providers,omitempty" json:"providers,omitempty"`
+	RunnerLimits           map[BackendName]TierRunnerLimitConfig      `yaml:"runnerLimits,omitempty" json:"runnerLimits,omitempty"`
+	ProviderRules          []ProviderTierRuleConfig                   `yaml:"providerRules,omitempty" json:"providerRules,omitempty"`
+	RefreshOnStartup       bool                                       `yaml:"refreshOnStartup,omitempty" json:"refreshOnStartup,omitempty"`
+}
+
+// TierAdmissionCheckConfig requires explicit current service-scoped evidence.
+type TierAdmissionCheckConfig struct {
+	Name  string `yaml:"name" json:"name"`
+	Query string `yaml:"query" json:"query"`
 }
 
 // TierRunnerLimitConfig lowers a backend's cross-pool admission cap using a
