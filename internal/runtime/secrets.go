@@ -192,6 +192,10 @@ func requiredSecretRefs(cfg model.BrokerConfig) []string {
 		refs[ref] = struct{}{}
 	}
 
+	if verifier := cfg.GitHub.BranchVerifier; verifier != nil && verifier.SecretRef != "" {
+		refs[verifier.SecretRef] = struct{}{}
+	}
+
 	for _, pool := range cfg.Pools {
 		for _, backend := range pool.Backends {
 			if !backend.Enabled {
