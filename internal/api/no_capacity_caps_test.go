@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/capacity"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/config"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/scheduler"
 )
 
 func capsService(t *testing.T, arc model.BackendConfig) *Service {
@@ -83,5 +87,46 @@ func TestNotReadyNodeBackendIsNotFreeCapacity(t *testing.T) {
 		if status.SelectedBackend != model.BackendARC {
 			t.Fatalf("allocation %d went to %s, want fallback to arc", i, status.SelectedBackend)
 		}
+	}
+}
+
+func TestNoCapacityCapsReportsSchedulerReservations(t *testing.T) {
+	svc := capsService(t, model.BackendConfig{Enabled: true, Healthy: true, MaxRunners: 2, Template: "arc-full"})
+	pool, err := svc.resolvePool(model.PoolFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reserve in the scheduler without saving to the store, as an in-flight
+	// allocation does between reservation and persistence.
+	for i := 0; i < 2; i++ {
+		if _, err := svc.schedulerForPool(pool).Reserve(pool, model.AllocationRequest{Pool: model.PoolFull}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := svc.noCapacityCaps(model.PoolFull); got != "arc=scheduler-reserved(2/2)" {
+		t.Fatalf("caps = %q, want scheduler-reserved instead of free(0/2)", got)
+	}
+}
+
+func TestAllocationPendingLogIncludesCause(t *testing.T) {
+	var output bytes.Buffer
+	orig := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(orig) })
+
+	cfg := workflowQueueConfig()
+	cfg.Broker.StateStore = model.StateStoreConfig{Type: "memory"}
+	svc := NewService(cfg, backend.NewRegistry(testBackend{name: model.BackendKubernetes}), nil)
+	cause := fmt.Errorf("admission circuit open for kubernetes: %w", scheduler.ErrNoCapacity)
+	request := model.AllocationRequest{Pool: model.PoolFull, WorkflowJobID: 42, JobTimeout: time.Minute}
+	if _, queued := svc.queueAllocation(context.Background(), request, model.PoolFull, model.BackendKubernetes, cause, model.AllocationStatus{}); !queued {
+		t.Fatal("capacity wait was not queued")
+	}
+	line := output.String()
+	if !strings.Contains(line, "event=allocation_pending") || !strings.Contains(line, "reason=no-capacity") {
+		t.Fatalf("missing pending event: %q", line)
+	}
+	if !strings.Contains(line, `cause="admission circuit open for kubernetes: `+scheduler.ErrNoCapacity.Error()+`"`) {
+		t.Fatalf("pending log does not carry the cause: %q", line)
 	}
 }
