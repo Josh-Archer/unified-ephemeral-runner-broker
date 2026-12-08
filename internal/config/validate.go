@@ -729,13 +729,34 @@ func validateAdmissionQueue(cfg model.AdmissionQueueConfig) error {
 
 func validateTierRouting(cfg model.BrokerConfig) error {
 	tierCfg := cfg.Broker.TierRouting
+	for name, checks := range tierCfg.BackendAdmissionChecks {
+		field := fmt.Sprintf("broker.tierRouting.backendAdmissionChecks.%s", name)
+		known := false
+		for _, pool := range cfg.Pools {
+			if _, ok := pool.Backends[name]; ok {
+				known = true
+				break
+			}
+		}
+		if !known || len(checks) == 0 {
+			return fmt.Errorf("%s requires a configured backend and at least one check", field)
+		}
+		seen := make(map[string]bool, len(checks))
+		for _, check := range checks {
+			label := strings.TrimSpace(check.Name)
+			if label == "" || label != check.Name || strings.TrimSpace(check.Query) == "" || seen[label] {
+				return fmt.Errorf("%s requires unique, nonempty check names and queries", field)
+			}
+			seen[label] = true
+		}
+	}
 	for _, pool := range cfg.Pools {
 		for name, backend := range pool.Backends {
-			if strings.TrimSpace(backend.FreshPressureQuery) == "" {
+			if strings.TrimSpace(backend.FreshPressureQuery) == "" && len(tierCfg.BackendAdmissionChecks[name]) == 0 {
 				continue
 			}
 			if !tierCfg.Enabled || strings.TrimSpace(tierCfg.Prometheus.URL) == "" || backend.WarmMin != 0 || backend.WarmMax != 0 || backend.WarmSchedule != nil {
-				return fmt.Errorf("pools.%s.backends.%s.freshPressureQuery requires enabled Prometheus tier routing and a cold-only backend", pool.Name, name)
+				return fmt.Errorf("pools.%s.backends.%s.freshPressureQuery/backendAdmissionChecks requires enabled Prometheus tier routing and a cold-only backend", pool.Name, name)
 			}
 		}
 	}

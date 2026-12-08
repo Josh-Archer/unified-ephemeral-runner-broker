@@ -1428,3 +1428,5 @@ adapter is replaced. This preserves explicit backend pins and ARC-first
 selection without changing consuming workflows.
 
 For the staged queue-free Azure runner backend, see [Azure Container Apps Jobs](docs/azure-container-apps-jobs.md).
+
+For per-backend allowance and evidence checks, see [Service-scoped cloud admission](docs/service-scoped-admission.md).

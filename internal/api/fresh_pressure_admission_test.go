@@ -13,9 +13,12 @@ func TestFreshPressureAdmissionRealAllocate(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		pin, install, pass bool
+		serviceScope       bool
 	}{
-		{"pinned with no checker", true, false, false}, {"pinned fails despite cached healthy", true, true, false},
-		{"automatic cannot fall back to denied backend", false, true, false}, {"fresh safe admits", true, true, true},
+		{"pinned with no checker", true, false, false, false}, {"pinned fails despite cached healthy", true, true, false, false},
+		{"automatic cannot fall back to denied backend", false, true, false, false}, {"fresh safe admits", true, true, true, false},
+		{"service check blocks without checker", true, false, false, true}, {"service check blocks before fallback", false, true, false, true},
+		{"service check admits with fresh evidence", true, true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newServiceWithBrokerConfig(func(cfg *model.BrokerConfig) {
@@ -24,7 +27,13 @@ func TestFreshPressureAdmissionRealAllocate(t *testing.T) {
 				for i := range cfg.Pools {
 					if cfg.Pools[i].Name == model.PoolFull {
 						b := cfg.Pools[i].Backends[model.BackendARC]
-						b.FreshPressureQuery = "pressure-fixture"
+						if tc.serviceScope {
+							cfg.Broker.TierRouting.BackendAdmissionChecks = map[model.BackendName][]model.TierAdmissionCheckConfig{
+								model.BackendARC: {{Name: "fixture", Query: "pressure-fixture"}},
+							}
+						} else {
+							b.FreshPressureQuery = "pressure-fixture"
+						}
 						cfg.Pools[i].Backends = map[model.BackendName]model.BackendConfig{model.BackendARC: b}
 					}
 				}
@@ -54,5 +63,46 @@ func TestFreshPressureAdmissionRealAllocate(t *testing.T) {
 				t.Fatalf("invalid admission %+v, err=%v, store=%v", status, err, s.Store().List())
 			}
 		})
+	}
+}
+
+func TestBackendAdmissionChecksAreServiceScopedAcrossPools(t *testing.T) {
+	s := newServiceWithBrokerConfig(func(cfg *model.BrokerConfig) {
+		cfg.Broker.TierRouting.BackendAdmissionChecks = map[model.BackendName][]model.TierAdmissionCheckConfig{
+			model.BackendAzureFunctions: {{Name: "compute", Query: "aca-compute"}, {Name: "storage", Query: "aca-storage"}},
+			model.BackendCloudRun:       {{Name: "grant", Query: "run-grant"}},
+		}
+	})
+	var calls []string
+	s.SetFreshPressureCheck(func(_ context.Context, query string) bool {
+		calls = append(calls, query)
+		return query != "aca-storage" && query != "local-hold"
+	})
+	for _, pool := range []model.PoolName{model.PoolFull, model.PoolLite} {
+		cfg := model.PoolConfig{Name: pool, Backends: map[model.BackendName]model.BackendConfig{
+			model.BackendAzureFunctions: {Enabled: true},
+			model.BackendCloudRun:       {Enabled: true},
+			model.BackendARC:            {Enabled: true},
+		}}
+		got, err := s.filterFreshPressure(context.Background(), cfg, model.AllocationRequest{})
+		if err != nil || len(got.Backends) != 2 || !got.Backends[model.BackendCloudRun].Enabled || !got.Backends[model.BackendARC].Enabled {
+			t.Fatalf("%s got %#v, %v", pool, got.Backends, err)
+		}
+		if len(cfg.Backends) != 3 {
+			t.Fatal("input pool changed")
+		}
+		azure := model.BackendAzureFunctions
+		if _, err := s.filterFreshPressure(context.Background(), cfg, model.AllocationRequest{Backend: &azure}); !errors.Is(err, ErrBackendTierBlocked) {
+			t.Fatalf("pinned Azure: %v", err)
+		}
+		run := model.BackendCloudRun
+		calls = nil
+		if _, err := s.filterFreshPressure(context.Background(), cfg, model.AllocationRequest{Backend: &run}); err != nil || len(calls) != 1 || calls[0] != "run-grant" {
+			t.Fatalf("Cloud Run pin ran wrong checks: %v, %v", calls, err)
+		}
+		cfg.Backends[run] = model.BackendConfig{Enabled: true, FreshPressureQuery: "local-hold"}
+		if _, err := s.filterFreshPressure(context.Background(), cfg, model.AllocationRequest{Backend: &run}); !errors.Is(err, ErrBackendTierBlocked) {
+			t.Fatalf("service check bypassed existing pool check: %v", err)
+		}
 	}
 }

@@ -2578,14 +2578,28 @@ func (s *Service) pressureLimitReached(name model.BackendName) bool {
 func (s *Service) filterFreshPressure(ctx context.Context, pool model.PoolConfig, request model.AllocationRequest) (model.PoolConfig, error) {
 	removed := false
 	for name, cfg := range pool.Backends {
-		if !cfg.Enabled || strings.TrimSpace(cfg.FreshPressureQuery) == "" || (request.Backend != nil && *request.Backend != name) {
+		if !cfg.Enabled || (request.Backend != nil && *request.Backend != name) {
 			continue
 		}
-		if ctx.Err() == nil && s.freshPressureCheck != nil && s.freshPressureCheck(ctx, cfg.FreshPressureQuery) && ctx.Err() == nil {
+		safe := func(query string) bool {
+			return ctx.Err() == nil && s.freshPressureCheck != nil && s.freshPressureCheck(ctx, query) && ctx.Err() == nil
+		}
+		failed := ""
+		for _, check := range s.cfg.Broker.TierRouting.BackendAdmissionChecks[name] {
+			if !safe(check.Query) {
+				failed = check.Name
+				break
+			}
+		}
+		if failed == "" && strings.TrimSpace(cfg.FreshPressureQuery) != "" && !safe(cfg.FreshPressureQuery) {
+			failed = "pool pressure"
+		}
+		if failed == "" {
 			continue
 		}
+		s.observer.ObserveTierBlocked(pool.Name, name, "fresh_evidence")
 		if request.Backend != nil {
-			return model.PoolConfig{}, fmt.Errorf("pinned backend %q has no fresh safe pressure reading: %w", name, ErrBackendTierBlocked)
+			return model.PoolConfig{}, fmt.Errorf("pinned backend %q failed fresh admission check %q: %w", name, failed, ErrBackendTierBlocked)
 		}
 		pool = withoutBackend(pool, name)
 		removed = true
