@@ -23,6 +23,7 @@ RUN --mount=type=bind,from=apt-ca,source=/etc/ssl/certs/ca-certificates.crt,targ
     gzip \
     jq \
     libicu74 \
+    openssh-client \
     python3 \
     tar \
     xz-utils \

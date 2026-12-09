@@ -56,6 +56,17 @@ RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSIO
 mkdir -p "${RUNNER_ROOT}"
 cd "${RUNNER_ROOT}"
 
+# Cloud Run keeps /tmp on a different filesystem from the job workspace
+# under ${RUNNER_ROOT}/_work. Python tempfile and similar tools follow
+# TMPDIR, and a cross-device link or rename trips jobs that expect
+# same-filesystem publish.
+if [[ "${UECB_PROVIDER:-}" == "cloud-run" ]]; then
+  runner_tmp="${RUNNER_ROOT}/tmp"
+  mkdir -p "${runner_tmp}"
+  export TMPDIR="${runner_tmp}"
+  export RUNNER_TEMP="${runner_tmp}"
+fi
+
 if [[ ! -x "${RUNNER_ROOT}/bin/Runner.Listener" ]]; then
   curl -fsSLo "${RUNNER_ARCHIVE}" "${RUNNER_URL}"
   if [[ "${bound}" == true ]]; then
