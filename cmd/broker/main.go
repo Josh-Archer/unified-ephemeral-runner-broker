@@ -163,9 +163,19 @@ func main() {
 	useLeaderElection := config.HAEnabled(cfg.Broker)
 
 	if webhookPoolsConfigured(cfg) {
+		readBranch := githubClient.GetWorkflowBranch
+		if verifier := cfg.GitHub.BranchVerifier; verifier != nil {
+			if strings.TrimSpace(verifier.SecretRef) == strings.TrimSpace(auth.SecretRef) {
+				log.Fatal("branchVerifier must use a separate GitHub App secret")
+			}
+			readBranch, err = githubapi.NewBranchVerifier(secretReader, verifier.SecretRef, verifier.Repositories)
+			if err != nil {
+				log.Fatalf("configure GitHub branch verifier: %v", err)
+			}
+		}
 		server.SetGitHubWebhook(api.GitHubWebhookOptions{
 			WorkflowRun:    githubClient.GetWorkflowRun,
-			WorkflowBranch: githubClient.GetWorkflowBranch,
+			WorkflowBranch: readBranch,
 			WorkflowJobs:   githubClient,
 			RejectForks:    cfg.GitHub.Scope.IsPerRepository() && !cfg.Broker.GitHubWebhook.AllowForkPullRequests,
 			AllowedActors:  cfg.Broker.GitHubWebhook.AllowedActors,

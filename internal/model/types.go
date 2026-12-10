@@ -84,9 +84,16 @@ type GitHubAuth struct {
 	InstallationID Stringish `yaml:"installationId,omitempty" json:"installationId,omitempty"`
 }
 
+// GitHubBranchVerifier scopes private branch lookups separately from runner registration.
+type GitHubBranchVerifier struct {
+	SecretRef    string   `yaml:"secretRef" json:"secretRef"`
+	Repositories []string `yaml:"repositories" json:"repositories"`
+}
+
 type GitHubConfig struct {
-	Auth  GitHubAuth  `yaml:"auth" json:"auth"`
-	Scope GitHubScope `yaml:"scope" json:"scope"`
+	BranchVerifier *GitHubBranchVerifier `yaml:"branchVerifier,omitempty" json:"branchVerifier,omitempty"`
+	Auth           GitHubAuth            `yaml:"auth" json:"auth"`
+	Scope          GitHubScope           `yaml:"scope" json:"scope"`
 }
 
 // OIDCPolicyConfig restricts which GitHub Actions identities may allocate

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,8 @@ func (s tokenFuncSource) Token(ctx context.Context) (string, error) {
 // refreshed about five minutes before they expire. If App credentials are
 // incomplete it returns github_token. Token and key material are never logged.
 type SecretTokenSource struct {
+	branchRepository string
+
 	reader         SecretReader
 	name           string
 	mode           string
@@ -161,6 +164,9 @@ func (s *SecretTokenSource) refreshLocked(ctx context.Context) (token string, ex
 			return token, expiry, "app", nil
 		}
 	}
+	if s.branchRepository != "" {
+		return "", time.Time{}, "", errors.New("branch verification requires a dedicated GitHub App key and installation IDs")
+	}
 	token = strings.TrimSpace(data[DefaultTokenKey])
 	if token == "" {
 		if githubAppModeEnabled(s.mode) {
@@ -182,9 +188,20 @@ func (s *SecretTokenSource) mintInstallationToken(ctx context.Context, appID, in
 		return "", time.Time{}, fmt.Errorf("mint github app jwt: %w", err)
 	}
 	endpoint := s.apiURL() + "/app/installations/" + url.PathEscape(installationID) + "/access_tokens"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	var scope io.Reader
+	if s.branchRepository != "" {
+		data, err := json.Marshal(map[string]any{"repositories": []string{s.branchRepository}, "permissions": map[string]string{"contents": "read"}})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		scope = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, scope)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if scope != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+jwt)
