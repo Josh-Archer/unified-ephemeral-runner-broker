@@ -1531,6 +1531,10 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 		"backend":       string(status.SelectedBackend),
 		"reason":        status.Metadata["queue_reason"],
 	}
+	if cause != nil {
+		// The reason is only a category; the cause names the gate that refused.
+		fields["cause"] = cause.Error()
+	}
 	if status.Metadata["queue_reason"] == "no-capacity" {
 		fields["capacity_caps"] = s.noCapacityCaps(pool)
 	}
@@ -1541,7 +1545,11 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 // noCapacityCaps names, per backend of the pool, the limit that stops a new
 // allocation: "maxRunners" (pool cap), "crossPoolMaxRunners" (cap shared by
 // every pool on the backend), "pressure-auto-off" (a tier rule disabled it),
-// "disabled", or "free" when it still has room. Counts are active/cap. The
+// "disabled", "scheduler-reserved" (the scheduler's in-memory reservations
+// fill maxRunners even though the store shows room), or "free" when it passed
+// these static checks. "free" does not cover admission circuits, rate limits,
+// or routing preferences, so the cause field is the authority on why an
+// allocation is pending. Counts are active/cap. The
 // result is sorted so log lines are stable, e.g.
 // "arc=crossPoolMaxRunners(10/10),kubernetes-desktop=pressure-auto-off".
 func (s *Service) noCapacityCaps(poolName model.PoolName) string {
@@ -1575,6 +1583,7 @@ func (s *Service) noCapacityCaps(poolName model.PoolName) string {
 			groupUsed = s.capacityGroupOccupancy(group.Members)
 		}
 		pressureLimit := s.pressureRunnerLimit(name)
+		reserved := s.backendActiveCount(pool, name)
 		var limit string
 		switch {
 		case !cfg.Enabled || !cfg.Healthy:
@@ -1595,6 +1604,10 @@ func (s *Service) noCapacityCaps(poolName model.PoolName) string {
 			limit = s.liveCapacityLimit(name, cfg, active)
 		case s.registrationPenalized(pool.Name, name, s.now()):
 			limit = "registration-penalized"
+		case reserved >= cfg.MaxRunners:
+			// The store can lag the scheduler's in-memory reservations; a
+			// backend the scheduler already counts as full is not free.
+			limit = fmt.Sprintf("scheduler-reserved(%d/%d)", reserved, cfg.MaxRunners)
 		default:
 			limit = fmt.Sprintf("free(%d/%d)", active, cfg.MaxRunners)
 		}
