@@ -2,6 +2,7 @@ package budget
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -152,5 +153,152 @@ func TestNamedKubernetesTargetHasLocalCost(t *testing.T) {
 	cfg.CostClass = 99
 	if got := CostClass("kubernetes-desktop", cfg); got != 99 {
 		t.Fatalf("explicit target cost ignored: %d", got)
+	}
+}
+
+// flakyStore wraps the memory store and fails the next N loads or saves.
+type flakyStore struct {
+	inner     store.AdmissionStateStore
+	failSaves int
+	failLoads int
+}
+
+var errFlaky = errors.New("shared store unavailable")
+
+func (f *flakyStore) LoadAdmissionState(ctx context.Context) (store.AdmissionStateDocument, error) {
+	if f.failLoads > 0 {
+		f.failLoads--
+		return store.AdmissionStateDocument{}, errFlaky
+	}
+	return f.inner.LoadAdmissionState(ctx)
+}
+
+func (f *flakyStore) SaveAdmissionState(ctx context.Context, doc store.AdmissionStateDocument) error {
+	if f.failSaves > 0 {
+		f.failSaves--
+		return errFlaky
+	}
+	return f.inner.SaveAdmissionState(ctx, doc)
+}
+
+func TestFailedSharedSaveIsNotUndoneByNextReload(t *testing.T) {
+	shared := &flakyStore{inner: store.NewMemory()}
+	cfg := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 2}
+	now := time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC)
+	tracker := NewTracker(shared)
+
+	tracker.Record(model.PoolLite, model.BackendEC2, cfg, now)
+	shared.failSaves = 1
+	tracker.Record(model.PoolLite, model.BackendEC2, cfg, now)
+
+	decision := tracker.Allow(model.PoolLite, model.BackendEC2, cfg, now)
+	if decision.Allowed || decision.DailyUsed != 2 {
+		t.Fatalf("both recorded allocations must count after a failed save, got %+v", decision)
+	}
+
+	// The next successful save writes the count the failed one missed.
+	other := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 5}
+	tracker.Record(model.PoolLite, model.BackendGCE, other, now)
+	restarted := NewTracker(shared)
+	if d := restarted.Snapshot(model.PoolLite, model.BackendEC2, cfg, now); d.DailyUsed != 2 {
+		t.Fatalf("shared state after recovery = %+v, want 2 daily", d)
+	}
+}
+
+func TestLaggingSharedStateDoesNotLowerLocalCount(t *testing.T) {
+	mem := store.NewMemory()
+	cfg := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 3, MaxAllocationsMonthly: 10}
+	now := time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC)
+	tracker := NewTracker(mem)
+	for i := 0; i < 3; i++ {
+		tracker.Record(model.PoolLite, model.BackendCodeBuild, cfg, now)
+	}
+
+	// An older writer saves a document that still shows one allocation today.
+	key := store.AdmissionKey(model.PoolLite, model.BackendCodeBuild)
+	doc, err := mem.LoadAdmissionState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Budgets[key] = store.AdmissionBudgetState{
+		DailyWindowStart:   utcDayStart(now),
+		DailyUsed:          1,
+		MonthlyWindowStart: utcMonthStart(now),
+		MonthlyUsed:        1,
+	}
+	if err := mem.SaveAdmissionState(context.Background(), doc); err != nil {
+		t.Fatal(err)
+	}
+
+	decision := tracker.Allow(model.PoolLite, model.BackendCodeBuild, cfg, now)
+	if decision.Allowed || decision.DailyUsed != 3 || decision.MonthlyUsed != 3 {
+		t.Fatalf("lagging shared state lowered the count: %+v", decision)
+	}
+}
+
+func TestSharedStateFromAnotherReplicaRaisesLocalCount(t *testing.T) {
+	mem := store.NewMemory()
+	cfg := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 3}
+	now := time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC)
+	a := NewTracker(mem)
+	b := NewTracker(mem)
+	a.Record(model.PoolLite, model.BackendLambda, cfg, now)
+	b.Record(model.PoolLite, model.BackendLambda, cfg, now)
+	a.Record(model.PoolLite, model.BackendLambda, cfg, now)
+
+	if d := b.Allow(model.PoolLite, model.BackendLambda, cfg, now); d.Allowed || d.DailyUsed != 3 {
+		t.Fatalf("replica b should see 3 allocations, got %+v", d)
+	}
+}
+
+func TestNewerSharedWindowReplacesLocalAndOlderIsIgnored(t *testing.T) {
+	mem := store.NewMemory()
+	cfg := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 2}
+	day1 := time.Date(2026, 7, 28, 23, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 7, 29, 1, 0, 0, 0, time.UTC)
+	key := store.AdmissionKey(model.PoolLite, model.BackendEC2)
+
+	tracker := NewTracker(mem)
+	tracker.Record(model.PoolLite, model.BackendEC2, cfg, day1)
+	tracker.Record(model.PoolLite, model.BackendEC2, cfg, day1)
+
+	doc, _ := mem.LoadAdmissionState(context.Background())
+	doc.Budgets[key] = store.AdmissionBudgetState{DailyWindowStart: utcDayStart(day2), DailyUsed: 1}
+	_ = mem.SaveAdmissionState(context.Background(), doc)
+	if d := tracker.Allow(model.PoolLite, model.BackendEC2, cfg, day2); !d.Allowed || d.DailyUsed != 1 {
+		t.Fatalf("newer shared window should replace local day-1 count, got %+v", d)
+	}
+
+	// A stale writer puts yesterday's window back; today's count stays.
+	doc, _ = mem.LoadAdmissionState(context.Background())
+	doc.Budgets[key] = store.AdmissionBudgetState{DailyWindowStart: utcDayStart(day1), DailyUsed: 2}
+	_ = mem.SaveAdmissionState(context.Background(), doc)
+	if d := tracker.Allow(model.PoolLite, model.BackendEC2, cfg, day2); !d.Allowed || d.DailyUsed != 1 {
+		t.Fatalf("older shared window must be ignored, got %+v", d)
+	}
+}
+
+func TestUnreadableSharedStateDoesNotWipeAdmissionState(t *testing.T) {
+	mem := store.NewMemory()
+	key := store.AdmissionKey(model.PoolLite, model.BackendEC2)
+	doc, _ := mem.LoadAdmissionState(context.Background())
+	doc.Circuits[key] = store.AdmissionCircuitState{State: "open"}
+	if err := mem.SaveAdmissionState(context.Background(), doc); err != nil {
+		t.Fatal(err)
+	}
+	shared := &flakyStore{inner: mem}
+	tracker := NewTracker(shared)
+	cfg := model.BudgetConfig{Enabled: true, MaxAllocationsDaily: 5}
+	now := time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC)
+
+	// Record reloads once (fails, keeps local) and loads again before saving.
+	shared.failLoads = 2
+	tracker.Record(model.PoolLite, model.BackendEC2, cfg, now)
+	after, _ := mem.LoadAdmissionState(context.Background())
+	if after.Circuits[key].State != "open" {
+		t.Fatalf("budget save without a readable document wiped circuit state: %+v", after.Circuits)
+	}
+	if d := tracker.Snapshot(model.PoolLite, model.BackendEC2, cfg, now); d.DailyUsed != 1 {
+		t.Fatalf("local count lost: %+v", d)
 	}
 }
