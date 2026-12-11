@@ -11,6 +11,7 @@ import (
 type Memory struct {
 	mu          sync.RWMutex
 	allocations map[string]model.AllocationStatus
+	hosted      map[string]HostedHold
 	admission   AdmissionStateDocument
 	leader      map[string]leaderLease
 	inbox       memoryInbox
@@ -24,6 +25,7 @@ type leaderLease struct {
 func NewMemory() *Memory {
 	return &Memory{
 		allocations: map[string]model.AllocationStatus{},
+		hosted:      map[string]HostedHold{},
 		admission: AdmissionStateDocument{
 			Circuits: map[string]AdmissionCircuitState{},
 			Limits:   map[string]AdmissionRateLimit{},
@@ -128,7 +130,7 @@ func (m *Memory) SaveIfCapacityGroup(status model.AllocationStatus, maxRunners i
 func (m *Memory) SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if limits.Fleet > 0 && countFleetActive(m.allocations, status.ID) >= limits.Fleet {
+	if limits.Fleet > 0 && countFleetActive(m.allocations, status.ID)+countActiveHolds(m.hosted, time.Now()) >= limits.Fleet {
 		return ErrNoCapacity
 	}
 	if err := capacityAllowedGroup(m.allocations, status, limits.PoolBackend, limits.Tenant, limits.Backend, limits.GroupMembers, limits.Group); err != nil {
@@ -141,7 +143,30 @@ func (m *Memory) SaveWithCapacityLimits(status model.AllocationStatus, limits Ca
 func (m *Memory) CountFleetActive() (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return countFleetActive(m.allocations, ""), nil
+	return countFleetActive(m.allocations, "") + countActiveHolds(m.hosted, time.Now()), nil
+}
+
+func (m *Memory) HoldHostedJob(hold HostedHold) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if hold.Key == "" {
+		hold.Key = HostedHoldKey(hold.Repository, hold.JobID)
+	}
+	pruneHolds(m.hosted, time.Now())
+	if _, ok := m.hosted[hold.Key]; ok {
+		return false, nil
+	}
+	m.hosted[hold.Key] = hold
+	return true, nil
+}
+
+func (m *Memory) ReleaseHostedJob(repository string, jobID int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := HostedHoldKey(repository, jobID)
+	_, ok := m.hosted[key]
+	delete(m.hosted, key)
+	return ok, nil
 }
 
 func (m *Memory) CountActive(pool model.PoolName, backend model.BackendName) int {
