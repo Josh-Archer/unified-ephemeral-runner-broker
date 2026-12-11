@@ -51,8 +51,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Go test
-        run: go test ./...
+      - name: Go test with race detection
+        run: go test -race ./...
 
       - name: Broker config sanity
         run: |
