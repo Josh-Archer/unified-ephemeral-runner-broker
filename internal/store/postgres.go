@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS uecb_webhook_inbox (
 }
 
 func (p *Postgres) Save(status model.AllocationStatus) error {
+	status = stampFinished(status, time.Now())
 	payload, err := json.Marshal(status)
 	if err != nil {
 		return fmt.Errorf("encode allocation: %w", err)
@@ -556,6 +557,7 @@ func (p *Postgres) getForUpdate(tx *sql.Tx, id string) (model.AllocationStatus, 
 }
 
 func (p *Postgres) saveTx(tx *sql.Tx, status model.AllocationStatus) error {
+	status = stampFinished(status, time.Now())
 	payload, err := json.Marshal(status)
 	if err != nil {
 		return err
