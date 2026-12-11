@@ -866,13 +866,31 @@ Roll out the supporting binary to every replica before activating the limit.
 If the fleet starts above the limit, new reservations wait for allocations
 to finish. An omitted or zero limit preserves existing behavior.
 
-With a positive limit, the existing `hostedOverflow` controller reconciles
-managed repository variables back to their self-hosted values. The variable
-flip applies to future jobs and provides no per-job reservation or release.
-Jobs already assigned to GitHub-hosted runners, direct hosted jobs, and
-provider runners surviving cleanup failures are outside allocation accounting.
-A hard limit on live compute that includes these jobs requires a hosted
-admission protocol and provider teardown confirmation.
+With a positive limit, GitHub-hosted fallback shares the same limit:
+
+- GitHub fixes `runs-on` when it queues a job, so the broker cannot refuse a
+  hosted job. It counts each one instead. A `workflow_job` `queued` event for a
+  repository in a pool's `hostedOverflow.repositories` (and not in
+  `selfHostedOnlyRepositories`) whose labels are all the pool's `hostedValue`
+  takes one slot. The matching `completed` event frees it. The broker cannot
+  tell a job routed by the overflow variable from one that names the hosted
+  label directly, so both count. A lost `completed` event frees its slot after
+  seven hours.
+- The hosted slots live in the shared state store (a `uecb_hosted_holds` table
+  in PostgreSQL) beside allocations, so every replica and every pool sees
+  them. They appear in capacity matrix headroom and make new broker
+  reservations wait exactly like broker runners do. A hosted job that GitHub
+  queued while the fleet was full is still counted, so usage can briefly exceed
+  the limit.
+- The `hostedOverflow` controller switches a variable to the hosted value only
+  while the fleet has a free slot, in addition to its existing backlog and
+  GitHub-minutes checks. It restores the self-hosted value as soon as the
+  fleet is full, and also when the usage count cannot be read. Jobs queued
+  between two reconcile passes can still overshoot the free slots, because
+  they are admitted by GitHub rather than the broker.
+- Roll out this binary to every replica before relying on it. An older binary
+  restores every hosted variable to its self-hosted value while the limit is on
+  and does not count hosted jobs.
 
 
 `lambda` remains backward-compatible with older pinned requests: if the real `lambda` backend is disabled for a pool but `codebuild` is enabled, the broker treats a pinned `lambda` request as `codebuild`.

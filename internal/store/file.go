@@ -37,6 +37,7 @@ type File struct {
 	mu          sync.RWMutex
 	path        string
 	allocations map[string]model.AllocationStatus
+	hosted      map[string]HostedHold
 	admission   AdmissionStateDocument
 	leader      map[string]leaderLeaseSnapshot
 
@@ -66,6 +67,7 @@ func NewFile(path string) (*File, error) {
 	store := &File{
 		path:        path,
 		allocations: map[string]model.AllocationStatus{},
+		hosted:      map[string]HostedHold{},
 		admission: AdmissionStateDocument{
 			Circuits: map[string]AdmissionCircuitState{},
 			Limits:   map[string]AdmissionRateLimit{},
@@ -75,6 +77,9 @@ func NewFile(path string) (*File, error) {
 		recordBytes: map[string][]byte{},
 	}
 	if err := store.load(); err != nil {
+		return nil, err
+	}
+	if err := store.loadHostedHolds(); err != nil {
 		return nil, err
 	}
 	return store, nil
@@ -212,7 +217,7 @@ func (f *File) SaveWithCapacityLimits(status model.AllocationStatus, limits Capa
 	if err := validateAllocationID(status.ID); err != nil {
 		return err
 	}
-	if limits.Fleet > 0 && countFleetActive(f.allocations, status.ID) >= limits.Fleet {
+	if limits.Fleet > 0 && countFleetActive(f.allocations, status.ID)+countActiveHolds(f.hosted, time.Now()) >= limits.Fleet {
 		return ErrNoCapacity
 	}
 	if err := capacityAllowedGroup(f.allocations, status, limits.PoolBackend, limits.Tenant, limits.Backend, limits.GroupMembers, limits.Group); err != nil {
@@ -234,7 +239,80 @@ func (f *File) SaveWithCapacityLimits(status model.AllocationStatus, limits Capa
 func (f *File) CountFleetActive() (int, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return countFleetActive(f.allocations, ""), nil
+	return countFleetActive(f.allocations, "") + countActiveHolds(f.hosted, time.Now()), nil
+}
+
+func (f *File) hostedHoldsPath() string {
+	return filepath.Join(filepath.Dir(f.path), "hosted-holds.json")
+}
+
+func (f *File) loadHostedHolds() error {
+	data, err := os.ReadFile(f.hostedHoldsPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read hosted holds: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	var holds map[string]HostedHold
+	if err := json.Unmarshal(data, &holds); err != nil {
+		return fmt.Errorf("decode hosted holds: %w", err)
+	}
+	if holds != nil {
+		f.hosted = holds
+	}
+	return nil
+}
+
+// persistHostedHoldsLocked writes the holds document beside the allocation
+// records. It is separate from them so a hold never triggers the legacy
+// snapshot import and a record rewrite never touches it.
+func (f *File) persistHostedHoldsLocked() error {
+	data, err := json.Marshal(f.hosted)
+	if err != nil {
+		return fmt.Errorf("encode hosted holds: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(f.hostedHoldsPath()), 0o755); err != nil {
+		return fmt.Errorf("create state store directory: %w", err)
+	}
+	return writeFileAtomic(f.hostedHoldsPath(), data, 0o600)
+}
+
+func (f *File) HoldHostedJob(hold HostedHold) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if hold.Key == "" {
+		hold.Key = HostedHoldKey(hold.Repository, hold.JobID)
+	}
+	pruneHolds(f.hosted, time.Now())
+	if _, ok := f.hosted[hold.Key]; ok {
+		return false, nil
+	}
+	f.hosted[hold.Key] = hold
+	if err := f.persistHostedHoldsLocked(); err != nil {
+		delete(f.hosted, hold.Key)
+		return false, err
+	}
+	return true, nil
+}
+
+func (f *File) ReleaseHostedJob(repository string, jobID int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := HostedHoldKey(repository, jobID)
+	prev, ok := f.hosted[key]
+	if !ok {
+		return false, nil
+	}
+	delete(f.hosted, key)
+	if err := f.persistHostedHoldsLocked(); err != nil {
+		f.hosted[key] = prev
+		return false, err
+	}
+	return true, nil
 }
 
 func (f *File) CountActive(pool model.PoolName, backend model.BackendName) int {

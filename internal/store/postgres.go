@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS uecb_allocations (
   payload JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS uecb_hosted_holds (
+  key TEXT PRIMARY KEY,
+  repository TEXT NOT NULL,
+  job_id BIGINT NOT NULL,
+  pool TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
 ALTER TABLE uecb_allocations ADD COLUMN IF NOT EXISTS workflow_job_id BIGINT;
 CREATE UNIQUE INDEX IF NOT EXISTS uecb_allocations_workflow_job_id_idx
   ON uecb_allocations (workflow_job_id) WHERE workflow_job_id IS NOT NULL;
@@ -343,14 +351,60 @@ WHERE backend IN (%s) AND state IN ('reserved', 'ready', 'warm') AND id <> $%d
 }
 
 const fleetActiveSQL = `
-SELECT COUNT(*) FROM uecb_allocations
-WHERE state IN ('reserved', 'ready', 'warm') AND id <> $1
+SELECT
+  (SELECT COUNT(*) FROM uecb_allocations
+   WHERE state IN ('reserved', 'ready', 'warm') AND id <> $1)
+  + (SELECT COUNT(*) FROM uecb_hosted_holds WHERE expires_at > NOW())
 `
 
 func (p *Postgres) CountFleetActive() (int, error) {
 	var active int
 	err := p.db.QueryRow(fleetActiveSQL, "").Scan(&active)
 	return active, err
+}
+
+// HoldHostedJob serializes with fleet admissions so a reservation never
+// counts around a hold that is being recorded.
+func (p *Postgres) HoldHostedJob(hold HostedHold) (bool, error) {
+	if hold.Key == "" {
+		hold.Key = HostedHoldKey(hold.Repository, hold.JobID)
+	}
+	tx, err := p.db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(1976566594, 1)"); err != nil {
+		return false, fmt.Errorf("lock fleet capacity: %w", err)
+	}
+	if _, err := tx.Exec("DELETE FROM uecb_hosted_holds WHERE expires_at <= NOW()"); err != nil {
+		return false, fmt.Errorf("prune hosted holds: %w", err)
+	}
+	res, err := tx.Exec(`
+INSERT INTO uecb_hosted_holds (key, repository, job_id, pool, created_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (key) DO NOTHING
+`, hold.Key, hold.Repository, hold.JobID, string(hold.Pool), hold.CreatedAt, hold.ExpiresAt)
+	if err != nil {
+		return false, fmt.Errorf("save hosted hold: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (p *Postgres) ReleaseHostedJob(repository string, jobID int64) (bool, error) {
+	res, err := p.db.Exec(`DELETE FROM uecb_hosted_holds WHERE key = $1`, HostedHoldKey(repository, jobID))
+	if err != nil {
+		return false, fmt.Errorf("release hosted hold: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (p *Postgres) CountActive(pool model.PoolName, backend model.BackendName) int {
