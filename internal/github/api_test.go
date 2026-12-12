@@ -578,3 +578,76 @@ func TestGenerateJITConfigReconcileFloorPreventsPostAfterTokenLookup(t *testing.
 		t.Fatalf("got err=%v api_calls=%d; want local rejection before POST", err, client.APICalls())
 	}
 }
+
+// A PAT-authenticated organization scope lists /orgs/{org}/repos, which
+// includes archived repositories; they cannot have queued runs and must not
+// cost reconcile API calls. Paging must follow the raw page length, so a full
+// page containing archived entries still fetches the next page.
+func TestListRepositoriesOrgSkipsArchivedAndPaginates(t *testing.T) {
+	var pages []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/installation/repositories":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"not an installation token"}`))
+		case "/orgs/o/repos":
+			pages = append(pages, r.URL.Query().Get("page"))
+			var repos []string
+			if r.URL.Query().Get("page") == "1" {
+				for i := 0; i < 100; i++ {
+					repos = append(repos, fmt.Sprintf(`{"full_name":"o/r%d","archived":%t}`, i, i%2 == 0))
+				}
+			} else {
+				repos = []string{`{"full_name":"o/last","archived":false}`, `{"full_name":"o/old","archived":true}`}
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(repos, ",") + "]"))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(func(context.Context) (string, error) { return "tok", nil }, nil).WithBaseURL(server.URL)
+	repos, err := client.ListRepositories(context.Background(), model.GitHubScope{Type: model.GitHubScopeOrganization, Organization: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 2 {
+		t.Fatalf("pages fetched=%v, want 2", pages)
+	}
+	if len(repos) != 51 || repos[len(repos)-1] != "o/last" {
+		t.Fatalf("repos=%d %v", len(repos), repos)
+	}
+	for _, repo := range repos {
+		if repo == "o/old" || repo == "o/r0" || repo == "o/r2" {
+			t.Fatalf("archived repo %s listed", repo)
+		}
+	}
+}
+
+// The public owner fallback (/users/{owner}/repos) must also skip archived repos.
+func TestListRepositoriesPublicOwnerFallbackSkipsArchived(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/installation/repositories":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"no"}`))
+		case "/user/repos":
+			_, _ = w.Write([]byte(`[{"full_name":"someone-else/other"}]`))
+		case "/orgs/me/repos":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		case "/users/me/repos":
+			_, _ = w.Write([]byte(`[{"full_name":"me/live"},{"full_name":"me/dead","archived":true}]`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(func(context.Context) (string, error) { return "tok", nil }, nil).WithBaseURL(server.URL)
+	repos, err := client.ListRepositories(context.Background(), model.GitHubScope{Type: model.GitHubScopeOwner, Owner: "me"})
+	if err != nil || len(repos) != 1 || repos[0] != "me/live" {
+		t.Fatalf("repos=%v err=%v", repos, err)
+	}
+}
