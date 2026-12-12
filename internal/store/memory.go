@@ -36,7 +36,7 @@ func NewMemory() *Memory {
 func (m *Memory) Save(status model.AllocationStatus) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.allocations[status.ID] = status.Clone()
+	m.allocations[status.ID] = stampFinished(status, time.Now()).Clone()
 	return nil
 }
 
@@ -111,6 +111,7 @@ func (m *Memory) UpdateAllocation(id string, update func(*model.AllocationStatus
 	if !update(&status) {
 		return current.Clone(), false, nil
 	}
+	status = stampFinished(status, time.Now())
 	m.allocations[id] = status.Clone()
 	return status, true, nil
 }
@@ -134,7 +135,7 @@ func (m *Memory) SaveWithCapacityLimits(status model.AllocationStatus, limits Ca
 	if err := capacityAllowedGroup(m.allocations, status, limits.PoolBackend, limits.Tenant, limits.Backend, limits.GroupMembers, limits.Group); err != nil {
 		return err
 	}
-	m.allocations[status.ID] = status.Clone()
+	m.allocations[status.ID] = stampFinished(status, time.Now()).Clone()
 	return nil
 }
 

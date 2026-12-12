@@ -367,9 +367,25 @@ func isTerminalState(state model.AllocationState) bool {
 	}
 }
 
+// stampFinished records when an allocation first reached a terminal state so
+// retention counts from completion rather than from creation. Non-terminal
+// states and already-stamped records are returned unchanged.
+func stampFinished(status model.AllocationStatus, now time.Time) model.AllocationStatus {
+	if !isTerminalState(status.State) || status.FinishedAt != nil {
+		return status
+	}
+	finished := now
+	status.FinishedAt = &finished
+	return status
+}
+
 // allocationAgeAnchor is the timestamp used for retention pruning. Prefer
-// CreatedAt; fall back to ExpiresAt when CreatedAt was never recorded.
+// FinishedAt, then CreatedAt; fall back to ExpiresAt when neither was recorded
+// (legacy records written before FinishedAt existed).
 func allocationAgeAnchor(status model.AllocationStatus) time.Time {
+	if status.FinishedAt != nil && !status.FinishedAt.IsZero() {
+		return *status.FinishedAt
+	}
 	if !status.CreatedAt.IsZero() {
 		return status.CreatedAt
 	}

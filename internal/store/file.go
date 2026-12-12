@@ -96,7 +96,7 @@ func (f *File) Save(status model.AllocationStatus) error {
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status.Clone()
+	f.allocations[status.ID] = stampFinished(status, time.Now()).Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev
@@ -187,6 +187,7 @@ func (f *File) UpdateAllocation(id string, update func(*model.AllocationStatus) 
 	if !update(&status) {
 		return current.Clone(), false, nil
 	}
+	status = stampFinished(status, time.Now())
 	f.allocations[id] = status.Clone()
 
 	if err := f.persistAllocationLocked(id); err != nil {
@@ -219,7 +220,7 @@ func (f *File) SaveWithCapacityLimits(status model.AllocationStatus, limits Capa
 		return err
 	}
 	prev, ok := f.allocations[status.ID]
-	f.allocations[status.ID] = status.Clone()
+	f.allocations[status.ID] = stampFinished(status, time.Now()).Clone()
 	if err := f.persistAllocationLocked(status.ID); err != nil {
 		if ok {
 			f.allocations[status.ID] = prev
