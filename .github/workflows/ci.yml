@@ -40,7 +40,15 @@ jobs:
         run: go test ./internal/api -run '^TestPostgresWebhookInbox' -count=1 -v
 
       - name: Postgres state store integration tests
-        run: go test -race ./internal/store -run '^TestPostgres(VMReservations|AllocationRegistration)' -count=1 -v
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./internal/store -run '^TestPostgres(VMReservations|AllocationRegistration|FleetCapacity|HostedHolds)' -count=1 -v | tee store-postgres.log
+          # A skipped test here means the PostgreSQL path did not run.
+          if grep -q -- '--- SKIP' store-postgres.log; then
+            echo "::error::PostgreSQL state store tests were skipped"
+            exit 1
+          fi
 
   test:
     runs-on: ubuntu-latest
