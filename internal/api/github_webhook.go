@@ -1477,6 +1477,12 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 	case "queued":
 		pool, ok := h.service.MatchWebhookPoolForRepository(payload.WorkflowJob.Labels, repository)
 		if !ok {
+			if counted, err := h.service.HoldHostedWorkflowJob(repository, jobID, payload.WorkflowJob.Labels); err != nil {
+				return nil, 0, err
+			} else if counted {
+				h.metrics.matched.WithLabelValues("github-hosted", "queued").Inc()
+				return map[string]string{"status": "hosted_counted"}, http.StatusOK, nil
+			}
 			if h.service.scaleSetCovers(payload.WorkflowJob.Labels, repository) {
 				return ignored("scale_set_listener")
 			}
@@ -1541,6 +1547,12 @@ func (h *githubWebhookHandler) process(ctx context.Context, payload workflowJobP
 		return map[string]string{"status": "claimed", "allocation_id": allocation.ID, "pool": string(allocation.Pool)}, http.StatusOK, nil
 	default: // completed
 		h.metrics.queue.assigned(jobID, h.service.now())
+		if released, err := h.service.ReleaseHostedWorkflowJob(repository, jobID); err != nil {
+			return nil, 0, err
+		} else if released {
+			h.metrics.matched.WithLabelValues("github-hosted", "completed").Inc()
+			return map[string]string{"status": "hosted_released"}, http.StatusOK, nil
+		}
 		allocation, found, err := h.service.FinalizeWorkflowJob(ctx, jobID, payload.WorkflowJob.Conclusion, runner)
 		if err != nil {
 			return nil, 0, err

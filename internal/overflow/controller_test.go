@@ -344,24 +344,93 @@ func TestSelfHostedOnlyRetriesFailedRestoreWithoutVisibility(t *testing.T) {
 	}
 }
 
-func TestFleetCapRestoresHostedVariablesWhileBackedUp(t *testing.T) {
+type fakeFleetAllocs struct {
+	fakeAllocs
+	used int
+	err  error
+}
+
+func (f *fakeFleetAllocs) CountFleetActive() (int, error) { return f.used, f.err }
+
+func fleetController(t *testing.T, used int, countErr error) (*Controller, *fakeGitHub, *fakeFleetAllocs) {
+	t.Helper()
 	cfg := testConfig(true)
 	cfg.Broker.MaxConcurrentRunners = 16
-	gh := &fakeGitHub{vars: map[string]string{
-		"o/public-repo/UECB_SHARED_RUNS_ON":  "ubuntu-latest",
-		"o/private-repo/UECB_SHARED_RUNS_ON": "ubuntu-latest",
-	}}
-	allocs := fakeAllocs{waitingAllocation("shared", model.StatePending, t0.Add(-3*time.Minute))}
-	controller := New(cfg, gh, &allocs, nil)
-	if err := controller.Reconcile(context.Background(), t0); err != nil {
+	gh := &fakeGitHub{private: map[string]bool{"o/private-repo": true}}
+	allocs := &fakeFleetAllocs{
+		fakeAllocs: fakeAllocs{waitingAllocation("shared", model.StatePending, t0.Add(-3*time.Minute))},
+		used:       used, err: countErr,
+	}
+	budget := &fakeBudget{decision: tier.Decision{State: tier.StateHealthy}, ok: true}
+	c := New(cfg, gh, allocs, budget)
+	c.logf = func(string, ...any) {}
+	return c, gh, allocs
+}
+
+func TestFleetLimitAllowsHostedFallbackWhileASlotIsFree(t *testing.T) {
+	c, gh, _ := fleetController(t, 15, nil)
+	if err := c.Reconcile(context.Background(), t0); err != nil {
 		t.Fatal(err)
 	}
-	for _, repo := range cfg.Pools[0].HostedOverflow.Repositories {
+	for _, repo := range []string{"o/private-repo", "o/public-repo"} {
+		if got := value(gh, repo); got != "ubuntu-latest" {
+			t.Errorf("%s: runs-on = %q, want ubuntu-latest", repo, got)
+		}
+	}
+}
+
+func TestFleetLimitKeepsOrRestoresSelfHostedWhenFull(t *testing.T) {
+	c, gh, allocs := fleetController(t, 15, nil)
+	if err := c.Reconcile(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	// Hosted jobs now hold the last slot: the fleet is full and the variable
+	// returns to self-hosted even though the pool is still backed up.
+	allocs.used = 16
+	if err := c.Reconcile(context.Background(), t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"o/private-repo", "o/public-repo"} {
+		if got := value(gh, repo); got != "uecb-shared" {
+			t.Errorf("%s: runs-on = %q, want uecb-shared", repo, got)
+		}
+	}
+	// A slot frees up while the backlog remains.
+	allocs.used = 15
+	if err := c.Reconcile(context.Background(), t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(gh, "o/public-repo"); got != "ubuntu-latest" {
+		t.Errorf("runs-on = %q after a slot freed, want ubuntu-latest", got)
+	}
+}
+
+func TestFleetLimitFailsClosedWhenUsageUnreadable(t *testing.T) {
+	c, gh, _ := fleetController(t, 0, errors.New("store down"))
+	if err := c.Reconcile(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"o/private-repo", "o/public-repo"} {
 		if got := value(gh, repo); got != "uecb-shared" {
 			t.Errorf("%s: runs-on = %q, want uecb-shared", repo, got)
 		}
 	}
 	if gh.visCalls != 0 {
 		t.Errorf("made %d unnecessary visibility calls", gh.visCalls)
+	}
+}
+
+func TestFleetLimitFailsClosedWithoutACounter(t *testing.T) {
+	cfg := testConfig(true)
+	cfg.Broker.MaxConcurrentRunners = 16
+	gh := &fakeGitHub{vars: map[string]string{"o/public-repo/UECB_SHARED_RUNS_ON": "ubuntu-latest"}}
+	allocs := fakeAllocs{waitingAllocation("shared", model.StatePending, t0.Add(-3*time.Minute))}
+	c := New(cfg, gh, &allocs, nil)
+	c.logf = func(string, ...any) {}
+	if err := c.Reconcile(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(gh, "o/public-repo"); got != "uecb-shared" {
+		t.Errorf("runs-on = %q, want uecb-shared", got)
 	}
 }

@@ -50,15 +50,26 @@ type Budget interface {
 	Decision(pool model.PoolName, backend model.BackendName) (tier.Decision, bool)
 }
 
+// FleetCounter reports how many slots the shared fleet limit has used. The
+// count includes GitHub-hosted jobs the broker holds a slot for, so hosted
+// overflow shares the limit with broker-launched runners. The broker's state
+// store satisfies it.
+type FleetCounter interface {
+	CountFleetActive() (int, error)
+}
+
 // Controller keeps each managed repository variable in step with its pool.
 type Controller struct {
-	// Repository variable flips cannot reserve one slot per hosted job.
-	fleetCapped bool
-	pools       []model.PoolConfig
-	github      GitHub
-	allocs      Allocations
-	budget      Budget
-	logf        func(string, ...any)
+	// fleetLimit is the shared concurrent limit; zero means uncapped. A hosted
+	// job cannot be refused once GitHub queues it, so the variable only flips
+	// to hosted while the fleet has a free slot, and the broker holds a slot
+	// for each hosted job from its queued event until it completes.
+	fleetLimit int
+	pools      []model.PoolConfig
+	github     GitHub
+	allocs     Allocations
+	budget     Budget
+	logf       func(string, ...any)
 
 	mu           sync.Mutex
 	getenv       func(string) string
@@ -99,7 +110,7 @@ func New(cfg model.BrokerConfig, github GitHub, allocs Allocations, budget Budge
 		return nil
 	}
 	return &Controller{
-		fleetCapped:  cfg.Broker.MaxConcurrentRunners > 0,
+		fleetLimit:   cfg.Broker.MaxConcurrentRunners,
 		pools:        pools,
 		github:       github,
 		allocs:       allocs,
@@ -125,6 +136,7 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 
 	allocations := c.allocs.List()
 	var errs []error
+	fleetRoom, fleetReason := c.fleetRoom()
 	for _, pool := range c.pools {
 		cfg := pool.HostedOverflow
 		backedUp := c.updatePoolState(pool.Name, cfg, allocations, now)
@@ -144,10 +156,10 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 			if selfHostedOnly {
 				reason = "repository pinned to self-hosted"
 			}
-			if c.fleetCapped {
-				reason = "hosted jobs cannot reserve fleet capacity"
+			if backedUp && !selfHostedOnly && !fleetRoom {
+				reason = fleetReason
 			}
-			if backedUp && !selfHostedOnly && !c.fleetCapped {
+			if backedUp && !selfHostedOnly && fleetRoom {
 				private, err := c.isPrivate(ctx, repository, now)
 				switch {
 				case err != nil:
@@ -183,6 +195,27 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// fleetRoom reports whether the shared fleet limit has a free slot for a
+// hosted job. Without a limit there is always room. An unreadable count is
+// treated as full so a store failure never opens an unbounded hosted route.
+func (c *Controller) fleetRoom() (bool, string) {
+	if c.fleetLimit <= 0 {
+		return true, ""
+	}
+	counter, ok := c.allocs.(FleetCounter)
+	if !ok {
+		return false, "fleet usage unavailable"
+	}
+	used, err := counter.CountFleetActive()
+	if err != nil {
+		return false, "fleet usage unavailable: " + err.Error()
+	}
+	if used >= c.fleetLimit {
+		return false, fmt.Sprintf("shared fleet limit reached (%d/%d)", used, c.fleetLimit)
+	}
+	return true, ""
 }
 
 func (c *Controller) updatePoolState(pool model.PoolName, cfg *model.HostedOverflowConfig, allocations []model.AllocationStatus, now time.Time) bool {

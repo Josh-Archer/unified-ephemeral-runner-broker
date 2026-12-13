@@ -66,7 +66,16 @@ type Store interface {
 	// SaveWithCapacityLimits atomically admits a reservation under both fleet
 	// and existing backend, tenant and group limits.
 	SaveWithCapacityLimits(status model.AllocationStatus, limits CapacityLimits) error
+	// CountFleetActive counts scheduler-accounted allocations plus unexpired
+	// hosted holds.
 	CountFleetActive() (int, error)
+	// HoldHostedJob counts a GitHub-hosted job against the fleet limit. GitHub
+	// has already queued the job, so a hold is recorded even when the fleet is
+	// full; it then blocks new reservations until released. Repeating a key
+	// returns created=false.
+	HoldHostedJob(hold HostedHold) (created bool, err error)
+	// ReleaseHostedJob removes the hold for a finished hosted job.
+	ReleaseHostedJob(repository string, jobID int64) (released bool, err error)
 
 	// CountActive returns the number of scheduler-accounted allocations for pool/backend.
 	CountActive(pool model.PoolName, backend model.BackendName) int
