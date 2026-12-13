@@ -546,6 +546,7 @@ This repository is designed for a split trust model:
 - Public CI runs on GitHub-hosted runners only
 - The trusted `release.yml` workflow publishes immutable releases from GitHub-hosted runners through the `release` environment
 - `auto-release.yml` releases every merge to `main` once CI passes: it sets `Chart.yaml` to the next version (patch, or minor for a breaking change) in a commit on `main`, tags it, and starts `release.yml` on that tag, which ends by publishing the GitHub release. Docs, CI, test and chart-version-only merges are skipped; see `scripts/next-release-version.sh`
+- Releases never open pull requests in downstream repositories. Consumers can group the Kustomize base ref and image tag in Renovate, then review the matching image digest before merging. The optional [pin helper](scripts/create-gitops-pin-pr.sh) requires an explicit consumer-scoped `GH_TOKEN` and a local manifest based on [the example](config/consumers.example.yaml). It does not update image digests.
 - The former private release repository is archived and must stay retired
 - Public forks and PRs must never reach self-hosted runners or publish credentials
 

@@ -167,16 +167,37 @@ func (t *Tracker) reloadShared() {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for key, state := range doc.Budgets {
+	t.mergeSharedLocked(doc.Budgets)
+}
+
+// mergeSharedLocked folds shared counters into the local ones. Counts only grow
+// inside a UTC day or month window, so the shared document never lowers a local
+// count for the same window: a save that failed, or a document that lags this
+// replica, must not undo allocations already recorded here. A newer shared
+// window replaces the local one; an older shared window is ignored.
+func (t *Tracker) mergeSharedLocked(shared map[string]store.AdmissionBudgetState) {
+	for key, state := range shared {
 		c := t.counters[key]
 		if c == nil {
 			c = &counter{}
 			t.counters[key] = c
 		}
-		c.dailyWindowStart = state.DailyWindowStart
-		c.dailyUsed = state.DailyUsed
-		c.monthlyWindowStart = state.MonthlyWindowStart
-		c.monthlyUsed = state.MonthlyUsed
+		c.dailyWindowStart, c.dailyUsed = mergeWindow(c.dailyWindowStart, c.dailyUsed, state.DailyWindowStart, state.DailyUsed)
+		c.monthlyWindowStart, c.monthlyUsed = mergeWindow(c.monthlyWindowStart, c.monthlyUsed, state.MonthlyWindowStart, state.MonthlyUsed)
+	}
+}
+
+func mergeWindow(localStart time.Time, localUsed int, sharedStart time.Time, sharedUsed int) (time.Time, int) {
+	switch {
+	case sharedStart.After(localStart):
+		return sharedStart, sharedUsed
+	case sharedStart.Equal(localStart):
+		if sharedUsed > localUsed {
+			return localStart, sharedUsed
+		}
+		return localStart, localUsed
+	default:
+		return localStart, localUsed
 	}
 }
 
@@ -184,11 +205,16 @@ func (t *Tracker) persistSharedLocked() {
 	if t == nil || t.shared == nil {
 		return
 	}
-	// Preserve circuit/rate-limit state written by backend admission.
+	// Preserve circuit/rate-limit state written by backend admission. Without a
+	// readable document, saving would replace that state with nothing, so skip
+	// this save; local counters stay in memory and the next successful save
+	// writes them.
 	doc, err := t.shared.LoadAdmissionState(context.Background())
 	if err != nil {
-		doc = store.AdmissionStateDocument{}
+		return
 	}
+	// Another replica may have recorded allocations since the last reload.
+	t.mergeSharedLocked(doc.Budgets)
 	if doc.Circuits == nil {
 		doc.Circuits = map[string]store.AdmissionCircuitState{}
 	}

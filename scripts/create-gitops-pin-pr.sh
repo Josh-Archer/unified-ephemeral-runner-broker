@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create (or update) a GitOps pin pull request in one or more consumer repos.
+# Manually create or update a GitOps pin pull request in one or more consumer repos.
 #
 # Required env:
 #   VERSION          Published version tag, e.g. v0.1.20
@@ -35,11 +35,10 @@ if [[ -z "${VERSION}" || -z "${SOURCE_REF}" || -z "${SOURCE_SHA}" ]]; then
   exit 1
 fi
 
-if [[ -z "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
-  echo "::error::GH_TOKEN (or GITHUB_TOKEN) is required to open consumer pin PRs"
+if [[ -z "${GH_TOKEN:-}" ]]; then
+  echo "::error::GH_TOKEN is required to open consumer pin PRs"
   exit 1
 fi
-export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN}}"
 export GH_PROMPT_DISABLED=1
 export GLAMOUR_STYLE=notty
 
@@ -87,7 +86,6 @@ CONSUMER_REPOS = os.environ.get("CONSUMER_REPOS", "").strip()
 RELEASE_RUN_URL = os.environ.get("RELEASE_RUN_URL", "")
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 WORK_DIR = Path(os.environ["WORK_DIR"])
-GH_TOKEN = os.environ["GH_TOKEN"]
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -302,10 +300,14 @@ def main() -> int:
 
             commit_msg = f"chore(uecb): pin broker to {VERSION}"
             run_checked(["git", "commit", "-m", commit_msg], cwd=consumer_dir)
-            remote = f"https://x-access-token:{GH_TOKEN}@github.com/{repository}.git"
+            remote = f"https://github.com/{repository}.git"
             run_checked(["git", "remote", "set-url", "origin", remote], cwd=consumer_dir)
             push = run(
-                ["git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}"],
+                # Use the same explicit credential as gh without storing it in the remote.
+                [
+                    "git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+                    "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}",
+                ],
                 cwd=consumer_dir,
             )
             if push.returncode != 0:

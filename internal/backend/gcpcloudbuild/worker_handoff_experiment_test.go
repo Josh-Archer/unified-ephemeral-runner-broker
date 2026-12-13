@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -87,7 +86,10 @@ func TestCloudBuildSyntheticWorkerHandoff(t *testing.T) {
 		}),
 	}
 	dir := t.TempDir()
-	socketPath := filepath.Join(dir, "r.sock")
+	// A long TMPDIR can exceed the Unix socket path limit. Both the
+	// listener and the local child resolve this name inside the fixture.
+	t.Chdir(dir)
+	const socketPath = "r.sock"
 	socket, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)

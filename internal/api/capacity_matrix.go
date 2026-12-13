@@ -11,6 +11,7 @@ import (
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/capacity"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/scheduler"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/tier"
 )
 
 // BackendCapacitySummary captures the real-time capacity and admission state of a backend.
@@ -341,11 +342,12 @@ func (s *Service) wrapAllocationError(rawPool model.PoolConfig, request model.Al
 
 // tierBlockDetail describes the selected rule without exposing PromQL or credentials.
 func (s *Service) tierBlockDetail(pool model.PoolName, backend model.BackendName) string {
+	decision, _ := s.tierMgr.Decision(pool, backend)
+	return formatTierBlockDetail(decision)
+}
+
+func formatTierBlockDetail(decision tier.Decision) string {
 	const prefix = "pressure-auto-off"
-	decision, ok := s.tierMgr.Decision(pool, backend)
-	if !ok {
-		return prefix
-	}
 	if decision.WinningRule == "" || decision.WinningRuleIndex < 0 || decision.WinningRuleIndex >= len(decision.Rules) {
 		return prefix
 	}

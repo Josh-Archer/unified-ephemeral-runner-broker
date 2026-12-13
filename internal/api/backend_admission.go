@@ -125,9 +125,16 @@ func (a *backendAdmission) persistSharedLocked() {
 		return
 	}
 	// Preserve budget counters written by the budget tracker in the same document.
-	budgets := map[string]store.AdmissionBudgetState{}
-	if existing, err := a.shared.LoadAdmissionState(context.Background()); err == nil && existing.Budgets != nil {
-		budgets = existing.Budgets
+	// Without a readable document, saving would replace those counters with
+	// nothing, so skip this save; circuit and limit state stay in memory and the
+	// next successful save writes them.
+	existing, err := a.shared.LoadAdmissionState(context.Background())
+	if err != nil {
+		return
+	}
+	budgets := existing.Budgets
+	if budgets == nil {
+		budgets = map[string]store.AdmissionBudgetState{}
 	}
 	doc := store.AdmissionStateDocument{
 		Circuits: map[string]store.AdmissionCircuitState{},

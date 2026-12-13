@@ -840,7 +840,10 @@ type AllocationStatus struct {
 	// ReadyAt starts the registration window when provisioning succeeds.
 	ReadyAt      *time.Time `json:"ready_at,omitempty"`
 	RegisteredAt *time.Time `json:"registered_at,omitempty"`
-	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
+	// FinishedAt is stamped by the state store the first time the allocation is
+	// persisted in a terminal state. Retention pruning counts from it.
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	ClaimedAt  *time.Time `json:"claimed_at,omitempty"`
 	// IdleSince is when this allocation's runner was known to be online and
 	// not running a job. It is cleared when a job is claimed.
 	IdleSince  *time.Time         `json:"idle_since,omitempty"`

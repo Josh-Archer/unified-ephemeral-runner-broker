@@ -1538,6 +1538,12 @@ func (s *Service) queueAllocation(ctx context.Context, request model.AllocationR
 	if status.Metadata["queue_reason"] == "no-capacity" {
 		fields["capacity_caps"] = s.noCapacityCaps(pool)
 	}
+	var tierBlock *tierPolicyBlockError
+	if errors.As(cause, &tierBlock) {
+		if caps := tierBlock.capacityCaps(); caps != "" {
+			fields["capacity_caps"] = caps
+		}
+	}
 	logAllocationEvent(ctx, "allocation_pending", fields)
 	return status, true
 }
@@ -2623,6 +2629,25 @@ func (s *Service) filterFreshPressure(ctx context.Context, pool model.PoolConfig
 	return pool, nil
 }
 
+// Keep the decisions used for rejection so the pending log can describe them.
+type tierPolicyBlockError struct {
+	error
+	blocked map[model.BackendName]tier.Decision
+}
+
+func (e *tierPolicyBlockError) Unwrap() error { return e.error }
+
+func (e *tierPolicyBlockError) capacityCaps() string {
+	details := make([]string, 0, len(e.blocked))
+	for backend, decision := range e.blocked {
+		if !decision.Stale && decision.WinningRule != "" {
+			details = append(details, string(backend)+"="+formatTierBlockDetail(decision))
+		}
+	}
+	sort.Strings(details)
+	return strings.Join(details, ",")
+}
+
 func (s *Service) filterBackendsByTierState(pool model.PoolConfig, request model.AllocationRequest) (model.PoolConfig, error) {
 	if !s.cfg.Broker.TierRouting.Enabled || s.tierMgr == nil {
 		return pool, nil
@@ -2668,10 +2693,11 @@ func (s *Service) filterBackendsByTierState(pool model.PoolConfig, request model
 	}
 
 	mode := normalizeTierFailureMode(s.cfg.Broker.TierRouting.FailureMode)
+	var cause error
 	switch mode {
 	case tier.FailureModeBlock:
 		s.observer.ObserveTierFallback(pool.Name, mode, "all-backends-blocked")
-		return model.PoolConfig{}, fmt.Errorf("%w for pool %q", ErrBackendTierBlocked, pool.Name)
+		cause = fmt.Errorf("%w for pool %q", ErrBackendTierBlocked, pool.Name)
 	case tier.FailureModeFallback:
 		fallback := filterTierFallbackBackends(pool, s.cfg.Broker.TierRouting.FallbackBackends)
 		if len(fallback.Backends) > 0 {
@@ -2679,7 +2705,7 @@ func (s *Service) filterBackendsByTierState(pool model.PoolConfig, request model
 			return fallback, nil
 		}
 		s.observer.ObserveTierFallback(pool.Name, mode, "fallback-empty")
-		return model.PoolConfig{}, fmt.Errorf("%w for pool %q: no fallback backends available", ErrBackendTierBlocked, pool.Name)
+		cause = fmt.Errorf("%w for pool %q: no fallback backends available", ErrBackendTierBlocked, pool.Name)
 	default:
 		allExceeded := true
 		for _, dec := range blocked {
@@ -2688,14 +2714,14 @@ func (s *Service) filterBackendsByTierState(pool model.PoolConfig, request model
 				break
 			}
 		}
-		if allExceeded {
-			s.observer.ObserveTierFallback(pool.Name, "blocked", "all-backends-exceeded")
-			return model.PoolConfig{}, fmt.Errorf("%w for pool %q: all backends disabled by tier policy", ErrBackendTierBlocked, pool.Name)
+		if !allExceeded {
+			s.observer.ObserveTierFallback(pool.Name, tier.FailureModePassThrough, "pass-through")
+			return pool, nil
 		}
-
-		s.observer.ObserveTierFallback(pool.Name, tier.FailureModePassThrough, "pass-through")
-		return pool, nil
+		s.observer.ObserveTierFallback(pool.Name, "blocked", "all-backends-exceeded")
+		cause = fmt.Errorf("%w for pool %q: all backends disabled by tier policy", ErrBackendTierBlocked, pool.Name)
 	}
+	return model.PoolConfig{}, &tierPolicyBlockError{error: cause, blocked: blocked}
 }
 
 func (s *Service) tierEligibleBackends(pool model.PoolConfig) (model.PoolConfig, model.PoolConfig, map[model.BackendName]tier.Decision) {

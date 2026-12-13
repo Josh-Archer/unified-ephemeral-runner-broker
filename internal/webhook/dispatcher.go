@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -196,11 +198,19 @@ func (d *Dispatcher) deliverWithRetry(index int, endpoint model.WebhookEndpointC
 			break
 		}
 		if !isRetryable(lastErr) {
-			log.Printf("webhook delivery permanent failure endpoint=%d url=%s allocation event=%s: %v",
+			log.Printf("webhook delivery permanent failure endpoint=%d url=%s event=%s: %v",
 				index, endpoint.URL, event, lastErr)
 			return
 		}
-		d.sleep(backoff)
+		wait := backoff
+		var ra retryAfterError
+		if errors.As(lastErr, &ra) && ra.after > wait {
+			wait = ra.after
+		}
+		if wait > maxBackoff {
+			wait = maxBackoff
+		}
+		d.sleep(wait)
 		backoff *= 2
 		if backoff > maxBackoff {
 			backoff = maxBackoff
@@ -219,16 +229,44 @@ func isRetryable(err error) bool {
 	if err == nil {
 		return false
 	}
-	if _, ok := err.(permanentError); ok {
-		return false
+	var perm permanentError
+	return !errors.As(err, &perm)
+}
+
+// retryAfterError is a retryable HTTP failure carrying the receiver's
+// Retry-After hint.
+type retryAfterError struct {
+	status int
+	after  time.Duration
+}
+
+func (e retryAfterError) Error() string { return fmt.Sprintf("webhook HTTP %d", e.status) }
+
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
 	}
-	return true
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs < 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func (d *Dispatcher) deliverOnce(endpoint model.WebhookEndpointConfig, event, deliveryID string, body []byte, occurredAt time.Time) error {
 	secret, err := d.resolveSigningSecret(context.Background(), endpoint)
 	if err != nil {
-		return permanentError{err: err}
+		// Only permanentError (no secret / missing key) is non-retryable;
+		// secret-store read failures are treated as transient.
+		return err
 	}
 
 	sig := signBody(secret, body)
@@ -256,7 +294,7 @@ func (d *Dispatcher) deliverOnce(endpoint model.WebhookEndpointConfig, event, de
 	if resp.StatusCode == http.StatusRequestTimeout ||
 		resp.StatusCode == http.StatusTooManyRequests ||
 		resp.StatusCode >= 500 {
-		return fmt.Errorf("webhook HTTP %d", resp.StatusCode)
+		return retryAfterError{status: resp.StatusCode, after: parseRetryAfter(resp.Header.Get("Retry-After"), d.now())}
 	}
 	return permanentError{err: fmt.Errorf("webhook HTTP %d", resp.StatusCode)}
 }
@@ -267,7 +305,7 @@ func (d *Dispatcher) resolveSigningSecret(ctx context.Context, endpoint model.We
 	}
 	ref := strings.TrimSpace(endpoint.SigningSecretRef)
 	if ref == "" {
-		return "", fmt.Errorf("endpoint has no signing secret")
+		return "", permanentError{err: fmt.Errorf("endpoint has no signing secret")}
 	}
 	data, err := d.secrets.ReadSecret(ctx, ref)
 	if err != nil {
@@ -279,7 +317,7 @@ func (d *Dispatcher) resolveSigningSecret(ctx context.Context, endpoint model.We
 	}
 	secret := strings.TrimSpace(data[key])
 	if secret == "" {
-		return "", fmt.Errorf("signing secret %q missing key %q", ref, key)
+		return "", permanentError{err: fmt.Errorf("signing secret %q missing key %q", ref, key)}
 	}
 	return secret, nil
 }

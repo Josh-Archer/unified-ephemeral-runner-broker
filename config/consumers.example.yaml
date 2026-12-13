@@ -1,5 +1,6 @@
-# GitOps consumers configuration for automated release pin PRs.
-# Copy this file to config/consumers.yaml and configure your consumer repositories.
+# Local configuration for scripts/create-gitops-pin-pr.sh, outside release CI.
+# Copy to a private file and pass its path as CONSUMERS_FILE.
+# Kustomize edits cover the base ref and newTag only. Review digests separately.
 
 consumers:
   - name: example-gitops

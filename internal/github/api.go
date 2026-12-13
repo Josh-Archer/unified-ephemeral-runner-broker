@@ -252,6 +252,7 @@ func (c *Client) ListRepositories(ctx context.Context, scope model.GitHubScope) 
 	for page := 1; page <= MaxRepositoryPages; page++ {
 		var out []struct {
 			FullName string `json:"full_name"`
+			Archived bool   `json:"archived"`
 		}
 		query := "type=all"
 		err := c.get(ctx, fmt.Sprintf("%s?%s&per_page=100&page=%d", path, query, page), &out)
@@ -268,6 +269,7 @@ func (c *Client) ListRepositories(ctx context.Context, scope model.GitHubScope) 
 				}
 				path = "/users/" + url.PathEscape(owner) + "/repos"
 				query = "type=owner"
+				out = nil
 				err = c.get(ctx, fmt.Sprintf("%s?%s&per_page=100&page=%d", path, query, page), &out)
 			}
 		}
@@ -275,6 +277,11 @@ func (c *Client) ListRepositories(ctx context.Context, scope model.GitHubScope) 
 			return nil, fmt.Errorf("list repositories for %s: %w", owner, err)
 		}
 		for _, repo := range out {
+			// Archived repositories cannot have queued workflow runs; listing
+			// them would spend reconcile API calls for nothing.
+			if repo.Archived {
+				continue
+			}
 			if strings.TrimSpace(repo.FullName) != "" {
 				repos = append(repos, repo.FullName)
 			}

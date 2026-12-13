@@ -157,5 +157,5 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${VERSION}" \
-            -f version="${VERSION}" -f create_pin_pr=true
+            -f version="${VERSION}"
           echo "Started release.yml for ${VERSION}." >> "$GITHUB_STEP_SUMMARY"
