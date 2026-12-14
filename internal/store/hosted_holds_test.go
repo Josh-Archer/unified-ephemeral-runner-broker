@@ -123,4 +123,30 @@ func testHostedHolds(t *testing.T, first, second Store) {
 	if created, err := first.HoldHostedJob(hostedHold("other/repo", 77, time.Hour)); err != nil || !created {
 		t.Fatalf("hold replacing an expired one = %v, %v", created, err)
 	}
+
+	// The listing used by the hosted-hold sweep returns every unexpired
+	// hold, from any connection, and leaves expired ones out.
+	if _, err := first.HoldHostedJob(hostedHold("other/repo", 78, -time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	holds, err := second.ListHostedHolds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HostedHold{}
+	for _, hold := range holds {
+		got[hold.Key] = hold
+	}
+	want := []string{HostedHoldKey("owner/repo", 4), HostedHoldKey("owner/repo", 5), HostedHoldKey("other/repo", 77)}
+	if len(holds) != len(want) {
+		t.Fatalf("listed holds = %+v, want keys %v", holds, want)
+	}
+	for _, key := range want {
+		if _, ok := got[key]; !ok {
+			t.Fatalf("listed holds = %+v, missing %s", holds, key)
+		}
+	}
+	if hold := got[HostedHoldKey("other/repo", 77)]; hold.Repository != "other/repo" || hold.JobID != 77 || hold.Pool != "shared-large" {
+		t.Fatalf("listed hold fields = %+v", hold)
+	}
 }

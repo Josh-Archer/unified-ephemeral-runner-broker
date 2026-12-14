@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,4 +51,21 @@ func pruneHolds(holds map[string]HostedHold, now time.Time) bool {
 		}
 	}
 	return removed
+}
+
+// activeHolds returns the unexpired holds, oldest first.
+func activeHolds(holds map[string]HostedHold, now time.Time) []HostedHold {
+	out := make([]HostedHold, 0, len(holds))
+	for _, hold := range holds {
+		if hold.activeAt(now) {
+			out = append(out, hold)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
 }
