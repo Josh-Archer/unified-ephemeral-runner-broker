@@ -6,13 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
-const maxBillingRunsPages = 3
+const (
+	// billingRunsPerPage keeps one workflow-runs page under the client's 1 MiB
+	// response cap. A run object is ~15 KB (it embeds repository and
+	// head_repository), so 100 runs is ~1.5 MB and is truncated mid-JSON.
+	billingRunsPerPage = 25
+	// maxBillingRunsPages keeps the historical 300-run reach per repository.
+	maxBillingRunsPages = 12
+	// maxBillingJobsPages bounds one run's job listing (100 per page). A
+	// matrix is capped at 256 jobs, so re-run attempts fit in a few pages.
+	maxBillingJobsPages = 10
+)
 
 // IsBillingExhaustedError reports whether err indicates GitHub Actions billing
 // or included minutes are exhausted for the account.
@@ -147,7 +158,7 @@ func (c *Client) MonthlyHostedMinutes(ctx context.Context, repository string, mo
 				Conclusion string `json:"conclusion"`
 			} `json:"workflow_runs"`
 		}
-		path := fmt.Sprintf("%s/actions/runs?created=>=%s&per_page=100&page=%d", base, url.QueryEscape(since), page)
+		path := fmt.Sprintf("%s/actions/runs?created=>=%s&per_page=%d&page=%d", base, url.QueryEscape(since), billingRunsPerPage, page)
 		if err := c.do(ctx, http.MethodGet, path, nil, &runsResp, http.StatusOK); err != nil {
 			return totalMinutes, err
 		}
@@ -155,33 +166,55 @@ func (c *Client) MonthlyHostedMinutes(ctx context.Context, repository string, mo
 			if strings.EqualFold(run.Conclusion, "skipped") {
 				continue
 			}
-			var jobsResp struct {
-				Jobs []struct {
-					RunnerName  string    `json:"runner_name"`
-					StartedAt   time.Time `json:"started_at"`
-					CompletedAt time.Time `json:"completed_at"`
-				} `json:"jobs"`
-			}
-			jobsPath := fmt.Sprintf("%s/actions/runs/%d/jobs?per_page=100", base, run.ID)
-			if err := c.do(ctx, http.MethodGet, jobsPath, nil, &jobsResp, http.StatusOK); err != nil {
+			mins, err := c.runHostedMinutes(ctx, base, run.ID, now)
+			totalMinutes += mins
+			if err != nil {
 				return totalMinutes, err
 			}
-			for _, job := range jobsResp.Jobs {
-				if !strings.HasPrefix(job.RunnerName, "GitHub Actions") || job.StartedAt.IsZero() {
-					continue
-				}
-				end := job.CompletedAt
-				if end.IsZero() {
-					end = now
-				}
-				if d := end.Sub(job.StartedAt); d > 0 {
-					totalMinutes += d.Minutes()
-				}
-			}
 		}
-		if len(runsResp.WorkflowRuns) < 100 {
+		if len(runsResp.WorkflowRuns) < billingRunsPerPage {
 			break
 		}
 	}
 	return totalMinutes, nil
+}
+
+// runHostedMinutes returns billable GitHub-hosted minutes for every job of
+// one workflow run, across all attempts. GitHub bills each job rounded up to
+// the next whole minute, and the jobs endpoint defaults to the latest attempt
+// only (filter=latest), so earlier attempts must be requested explicitly.
+func (c *Client) runHostedMinutes(ctx context.Context, base string, runID int64, now time.Time) (float64, error) {
+	var total float64
+	seen := 0
+	for page := 1; page <= maxBillingJobsPages; page++ {
+		var jobsResp struct {
+			TotalCount int `json:"total_count"`
+			Jobs       []struct {
+				RunnerName  string    `json:"runner_name"`
+				StartedAt   time.Time `json:"started_at"`
+				CompletedAt time.Time `json:"completed_at"`
+			} `json:"jobs"`
+		}
+		jobsPath := fmt.Sprintf("%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", base, runID, page)
+		if err := c.do(ctx, http.MethodGet, jobsPath, nil, &jobsResp, http.StatusOK); err != nil {
+			return total, err
+		}
+		for _, job := range jobsResp.Jobs {
+			if !strings.HasPrefix(job.RunnerName, "GitHub Actions") || job.StartedAt.IsZero() {
+				continue
+			}
+			end := job.CompletedAt
+			if end.IsZero() {
+				end = now
+			}
+			if d := end.Sub(job.StartedAt); d > 0 {
+				total += math.Ceil(d.Minutes())
+			}
+		}
+		seen += len(jobsResp.Jobs)
+		if len(jobsResp.Jobs) < 100 || (jobsResp.TotalCount > 0 && seen >= jobsResp.TotalCount) {
+			break
+		}
+	}
+	return total, nil
 }
