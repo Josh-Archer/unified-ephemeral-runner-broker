@@ -97,6 +97,7 @@ func New(cfg model.WebhooksConfig, secrets runtime.SecretReader, client HTTPClie
 		}
 		client = &http.Client{Timeout: timeout}
 	}
+	client = withoutRedirects(client)
 	if secrets == nil {
 		secrets = noopSecrets{}
 	}
@@ -107,6 +108,21 @@ func New(cfg model.WebhooksConfig, secrets runtime.SecretReader, client HTTPClie
 		now:     time.Now,
 		sleep:   time.Sleep,
 	}
+}
+
+// withoutRedirects stops the dispatcher from following receiver redirects.
+// Following one would resend a 301/302/303 delivery as a bodiless GET (whose
+// 2xx would be counted as delivered) and a 307/308 delivery, with its signature
+// headers, to whatever host Location names. Injected *http.Client values are
+// copied so the caller's client is not mutated.
+func withoutRedirects(client HTTPClient) HTTPClient {
+	c, ok := client.(*http.Client)
+	if !ok || c == nil {
+		return client
+	}
+	copied := *c
+	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &copied
 }
 
 type noopSecrets struct{}
@@ -295,6 +311,11 @@ func (d *Dispatcher) deliverOnce(endpoint model.WebhookEndpointConfig, event, de
 		resp.StatusCode == http.StatusTooManyRequests ||
 		resp.StatusCode >= 500 {
 		return retryAfterError{status: resp.StatusCode, after: parseRetryAfter(resp.Header.Get("Retry-After"), d.now())}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Redirects are never followed (see withoutRedirects); the endpoint
+		// URL is wrong and retrying the same URL cannot succeed.
+		return permanentError{err: fmt.Errorf("webhook HTTP %d redirect to %q is not followed; configure the final endpoint URL", resp.StatusCode, resp.Header.Get("Location"))}
 	}
 	return permanentError{err: fmt.Errorf("webhook HTTP %d", resp.StatusCode)}
 }
