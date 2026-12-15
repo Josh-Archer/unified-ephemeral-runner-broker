@@ -293,6 +293,7 @@ func (r *ConfigRefresher) providerSnapshot(ctx context.Context, ref string, now 
 		Source:          snapshot.Source,
 		Limit:           snapshot.Limit,
 		Used:            snapshot.Used,
+		BurnRate:        snapshot.BurnRate,
 		RemainingCredit: snapshot.RemainingCredit,
 		WindowEnd:       snapshot.WindowEnd,
 		UpdatedAt:       snapshot.UpdatedAt,
