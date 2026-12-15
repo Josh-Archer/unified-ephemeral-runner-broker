@@ -294,7 +294,7 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 	metadata := map[string]string{}
 	if resp.ContentLength != 0 {
 		var payload dispatchResponse
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil && err != io.EOF {
+		if err := backend.DecodeJSONLimited(resp.Body, backend.MaxResponseBytes, &payload); err != nil && err != io.EOF {
 			return backend.ProvisionedRunner{}, fmt.Errorf("decode backend %s response: %w", b.name, err)
 		}
 		// The registration fixes a jit runner's label.
