@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+// maxResponseBytes bounds how much of a Prometheus response is buffered.
+// Instant queries used for tier routing are tiny; anything larger is a
+// misconfigured URL or a runaway query, not a pressure reading.
+const maxResponseBytes = 8 << 20
+
+// maxErrorSnippet bounds the body excerpt included in non-JSON errors.
+const maxErrorSnippet = 256
+
 type Doer interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -74,20 +82,28 @@ func (c *Client) queryInstantReading(ctx context.Context, query string, strictSc
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return 0, false, err
+		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: reading body: %w", resp.Status, err)
+	}
+	if len(body) > maxResponseBytes {
+		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: response exceeds %d bytes", resp.Status, maxResponseBytes)
 	}
 
 	var payload response
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return 0, false, err
+		// Proxies, ingresses and wrong paths answer with HTML or plain text.
+		// Report what actually came back instead of a bare decode error.
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: %s", resp.Status, bodySnippet(body))
+		}
+		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: invalid JSON response: %w", resp.Status, err)
 	}
 	if payload.Status != "success" {
 		if payload.Error != "" {
 			return 0, false, fmt.Errorf("prometheus query failed: %s (%s)", payload.Error, payload.ErrorType)
 		}
-		return 0, false, fmt.Errorf("prometheus query failed: %s", resp.Status)
+		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: %s", resp.Status, bodySnippet(body))
 	}
 
 	if strictScalar && (resp.StatusCode != http.StatusOK || payload.Data.ResultType != "scalar" || len(payload.Warnings) > 0) {
@@ -108,6 +124,17 @@ func (c *Client) queryInstantReading(ctx context.Context, query string, strictSc
 		}
 	}
 	return value, true, nil
+}
+
+func bodySnippet(body []byte) string {
+	text := strings.Join(strings.Fields(string(body)), " ")
+	if text == "" {
+		return "empty response body"
+	}
+	if len(text) > maxErrorSnippet {
+		text = strings.ToValidUTF8(text[:maxErrorSnippet], "") + "..."
+	}
+	return text
 }
 
 func (c *Client) doer() Doer {
