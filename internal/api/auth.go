@@ -24,8 +24,14 @@ import (
 )
 
 const (
-	oidcCacheTTL     = time.Hour
-	maxOIDCTimestamp = 253402300799 // 9999-12-31T23:59:59Z
+	oidcCacheTTL = time.Hour
+	// jwksForcedRefreshCooldown bounds how often unknown-kid or bad-signature
+	// tokens may bypass the JWKS cache for one issuer. Claims are unsigned, so
+	// without a bound any caller can turn requests into issuer fetches.
+	jwksForcedRefreshCooldown = 30 * time.Second
+	oidcFetchTimeout          = 10 * time.Second
+	maxOIDCDocumentBytes      = 1 << 20
+	maxOIDCTimestamp          = 253402300799 // 9999-12-31T23:59:59Z
 )
 
 var (
@@ -132,6 +138,8 @@ type OIDCVerifier struct {
 	discovery map[string]cachedDiscovery
 	keys      map[string]cachedJWKS
 	issuers   map[string]issuerPolicy
+	// lastForcedRefresh records the last cache-bypassing JWKS fetch per issuer.
+	lastForcedRefresh map[string]time.Time
 }
 
 type cachedDiscovery struct {
@@ -171,11 +179,12 @@ type jwkKey struct {
 
 func NewOIDCVerifier() *OIDCVerifier {
 	return &OIDCVerifier{
-		client:    http.DefaultClient,
-		now:       time.Now,
-		discovery: make(map[string]cachedDiscovery),
-		keys:      make(map[string]cachedJWKS),
-		issuers:   make(map[string]issuerPolicy),
+		client:            &http.Client{Timeout: oidcFetchTimeout},
+		now:               time.Now,
+		discovery:         make(map[string]cachedDiscovery),
+		keys:              make(map[string]cachedJWKS),
+		issuers:           make(map[string]issuerPolicy),
+		lastForcedRefresh: make(map[string]time.Time),
 	}
 }
 
@@ -671,7 +680,7 @@ func (v *OIDCVerifier) jwksURI(ctx context.Context, issuer string) (string, erro
 	}
 
 	var doc discoveryDocument
-	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxOIDCDocumentBytes)).Decode(&doc); err != nil {
 		return "", err
 	}
 	if doc.Issuer != "" && doc.Issuer != issuer {
@@ -715,9 +724,21 @@ func (v *OIDCVerifier) jwks(ctx context.Context, issuer, jwksURI string, forceRe
 	now := v.now()
 
 	v.mu.Lock()
-	if cached, ok := v.keys[issuer]; ok && !forceRefresh && cached.jwksURI == jwksURI && now.Before(cached.expires) {
+	cached, haveCached := v.keys[issuer]
+	if haveCached && !forceRefresh && cached.jwksURI == jwksURI && now.Before(cached.expires) {
 		v.mu.Unlock()
 		return cached.keys, nil
+	}
+	if forceRefresh {
+		last, refreshed := v.lastForcedRefresh[issuer]
+		if haveCached && cached.jwksURI == jwksURI && refreshed && now.Sub(last) < jwksForcedRefreshCooldown {
+			v.mu.Unlock()
+			return cached.keys, nil
+		}
+		if v.lastForcedRefresh == nil {
+			v.lastForcedRefresh = make(map[string]time.Time)
+		}
+		v.lastForcedRefresh[issuer] = now
 	}
 	v.mu.Unlock()
 
@@ -735,7 +756,7 @@ func (v *OIDCVerifier) jwks(ctx context.Context, issuer, jwksURI string, forceRe
 	}
 
 	var doc jwksDocument
-	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxOIDCDocumentBytes)).Decode(&doc); err != nil {
 		return nil, err
 	}
 	if len(doc.Keys) == 0 {
