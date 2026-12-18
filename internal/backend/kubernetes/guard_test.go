@@ -298,3 +298,188 @@ func TestPinnedNodeWithoutGuardGatesCapacityAndProvision(t *testing.T) {
 		t.Fatalf("ready pinned node capacity=%+v err=%v", status, err)
 	}
 }
+
+// affinityPinnedConfig mirrors the home cluster's single-host backends: the
+// pin lives in required nodeAffinity hostname terms, not nodeSelector.
+func affinityPinnedConfig(t *testing.T, hosts ...string) model.BrokerConfig {
+	t.Helper()
+	cfg := newConfig(t)
+	values := make([]any, 0, len(hosts))
+	for _, host := range hosts {
+		values = append(values, host)
+	}
+	target := model.BackendConfig{Enabled: true, Healthy: true, Driver: "kubernetes", MaxRunners: 5, Kubernetes: &model.KubernetesBackendConfig{
+		Namespace: "arc-runners",
+		PodSpec: map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{
+			"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{"nodeSelectorTerms": []any{
+				map[string]any{"matchExpressions": []any{
+					map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": values},
+					map[string]any{"key": "kubernetes.io/arch", "operator": "In", "values": []any{"amd64"}},
+				}},
+			}},
+			"preferredDuringSchedulingIgnoredDuringExecution": []any{
+				map[string]any{"weight": 100, "preference": map[string]any{"matchExpressions": []any{
+					map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": values},
+				}}},
+			},
+		}}},
+	}}
+	for i := range cfg.Pools {
+		cfg.Pools[i].Backends[desktopName] = target
+	}
+	return cfg
+}
+
+func nodeBody(name string, unschedulable bool) string {
+	spec := `"spec":{}`
+	if unschedulable {
+		spec = `"spec":{"unschedulable":true}`
+	}
+	return `{"kind":"Node","metadata":{"name":"` + name + `"},` + spec + `,"status":{"conditions":[{"type":"Ready","status":"True"}]}}`
+}
+
+func TestAffinityPinnedCordonedNodeGatesCapacityAndProvision(t *testing.T) {
+	// Regression (2026-12-18): the pinned node was cordoned, but the backend pinning
+	// runners to it via required nodeAffinity still allocated, and the pod
+	// sat Pending instead of the pool falling back to another backend.
+	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/nodes/desktop":               {200, nodeBody("desktop", true)},
+		"GET /api/v1/namespaces/arc-runners/pods": {200, `{"items":[]}`},
+	}}
+	reg := &fakeRegistrar{}
+	b := NewNamed(affinityPinnedConfig(t, "desktop"), api, reg, desktopName)
+	status, err := b.Capacity(context.Background())
+	if err != nil || backend.FreeSlots(status) != 0 || status.NodeUnavailable == "" {
+		t.Fatalf("capacity=%+v err=%v", status, err)
+	}
+	_, err = b.Provision(context.Background(), model.AllocationRequest{}, model.AllocationStatus{ID: "a", Pool: model.PoolLite, Repository: "example-owner/home"})
+	if !backend.IsCapacityExhausted(err) || len(reg.registered) != 0 {
+		t.Fatalf("want capacity fallback without registration, got %v registered=%d", err, len(reg.registered))
+	}
+	for _, call := range api.calls {
+		if call.method == http.MethodPost {
+			t.Fatal("runner pod created for a cordoned pinned node")
+		}
+	}
+}
+
+func TestAffinityPinnedSchedulableNodeLaunches(t *testing.T) {
+	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/nodes/desktop":               {200, nodeBody("desktop", false)},
+		"GET /api/v1/namespaces/arc-runners/pods": {200, `{"items":[]}`},
+	}}
+	reg := &fakeRegistrar{}
+	b := NewNamed(affinityPinnedConfig(t, "desktop"), api, reg, desktopName)
+	status, err := b.Capacity(context.Background())
+	if err != nil || status.NodeUnavailable != "" || backend.FreeSlots(status) != status.MaxRunners {
+		t.Fatalf("capacity=%+v err=%v", status, err)
+	}
+	if _, err := b.Provision(context.Background(), model.AllocationRequest{}, model.AllocationStatus{ID: "a", Pool: model.PoolLite, Repository: "example-owner/home"}); err != nil {
+		t.Fatalf("provision on schedulable pinned node: %v", err)
+	}
+	if len(reg.registered) != 1 {
+		t.Fatalf("registered=%d, want 1", len(reg.registered))
+	}
+}
+
+func TestAffinityPinnedOneOfSeveralHostsCordonedLaunches(t *testing.T) {
+	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/nodes/desktop":               {200, nodeBody("desktop", true)},
+		"GET /api/v1/nodes/other":                 {200, nodeBody("other", false)},
+		"GET /api/v1/namespaces/arc-runners/pods": {200, `{"items":[]}`},
+	}}
+	reg := &fakeRegistrar{}
+	b := NewNamed(affinityPinnedConfig(t, "desktop", "other"), api, reg, desktopName)
+	status, err := b.Capacity(context.Background())
+	if err != nil || status.NodeUnavailable != "" || backend.FreeSlots(status) != status.MaxRunners {
+		t.Fatalf("capacity=%+v err=%v", status, err)
+	}
+	if _, err := b.Provision(context.Background(), model.AllocationRequest{}, model.AllocationStatus{ID: "a", Pool: model.PoolLite, Repository: "example-owner/home"}); err != nil {
+		t.Fatalf("provision with one schedulable pinned host: %v", err)
+	}
+}
+
+func TestUnpinnedBackendSkipsNodeCheck(t *testing.T) {
+	cfg := newConfig(t)
+	target := model.BackendConfig{Enabled: true, Healthy: true, Driver: "kubernetes", MaxRunners: 5, Kubernetes: &model.KubernetesBackendConfig{
+		Namespace: "arc-runners",
+		PodSpec: map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{
+			"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{"nodeSelectorTerms": []any{
+				map[string]any{"matchExpressions": []any{
+					map[string]any{"key": "kubernetes.io/arch", "operator": "In", "values": []any{"amd64"}},
+				}},
+			}},
+		}}},
+	}}
+	for i := range cfg.Pools {
+		cfg.Pools[i].Backends[desktopName] = target
+	}
+	api := &fakeAPI{responses: map[string]response{
+		"GET /api/v1/namespaces/arc-runners/pods": {200, `{"items":[]}`},
+	}}
+	b := NewNamed(cfg, api, &fakeRegistrar{}, desktopName)
+	if _, err := b.Provision(context.Background(), model.AllocationRequest{}, model.AllocationStatus{ID: "a", Pool: model.PoolLite, Repository: "example-owner/home"}); err != nil {
+		t.Fatalf("unpinned provision: %v", err)
+	}
+	for _, call := range api.calls {
+		if strings.HasPrefix(call.path, "/api/v1/nodes/") {
+			t.Fatalf("unpinned backend read node state: %s %s", call.method, call.path)
+		}
+	}
+}
+
+func TestPinnedNodeNames(t *testing.T) {
+	affinity := func(terms ...any) map[string]any {
+		return map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{
+			"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{"nodeSelectorTerms": terms},
+		}}}
+	}
+	hostnameIn := func(values ...any) map[string]any {
+		return map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": values},
+		}}
+	}
+	cases := []struct {
+		name string
+		spec map[string]any
+		want []string
+	}{
+		{"nil", nil, nil},
+		{"nodeName", map[string]any{"nodeName": "a"}, []string{"a"}},
+		{"nodeSelector", map[string]any{"nodeSelector": map[string]any{"kubernetes.io/hostname": "a"}}, []string{"a"}},
+		{"affinity single", affinity(hostnameIn("a")), []string{"a"}},
+		{"affinity multi value", affinity(hostnameIn("b", "a")), []string{"a", "b"}},
+		{"affinity multi term union", affinity(hostnameIn("a"), hostnameIn("b")), []string{"a", "b"}},
+		{"affinity term without hostname", affinity(hostnameIn("a"), map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "kubernetes.io/arch", "operator": "In", "values": []any{"amd64"}},
+		}}), nil},
+		{"affinity NotIn only", affinity(map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "kubernetes.io/hostname", "operator": "NotIn", "values": []any{"a"}},
+		}}), nil},
+		{"affinity In minus NotIn", affinity(map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": []any{"a", "b"}},
+			map[string]any{"key": "kubernetes.io/hostname", "operator": "NotIn", "values": []any{"a"}},
+		}}), []string{"b"}},
+		{"matchFields metadata.name", affinity(map[string]any{"matchFields": []any{
+			map[string]any{"key": "metadata.name", "operator": "In", "values": []any{"a"}},
+		}}), []string{"a"}},
+		{"selector intersects affinity", func() map[string]any {
+			spec := affinity(hostnameIn("a", "b"))
+			spec["nodeSelector"] = map[string]any{"kubernetes.io/hostname": "b"}
+			return spec
+		}(), []string{"b"}},
+		{"preferred only", map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{
+			"preferredDuringSchedulingIgnoredDuringExecution": []any{
+				map[string]any{"weight": 100, "preference": hostnameIn("a")},
+			},
+		}}}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pinnedNodeNames(tc.spec)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("pinnedNodeNames=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}

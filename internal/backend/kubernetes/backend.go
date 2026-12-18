@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,10 +115,12 @@ func (b *Backend) Provision(ctx context.Context, request model.AllocationRequest
 			return backend.ProvisionedRunner{}, backend.NewAllocationError(err, backend.ErrBackendCapacityExhausted, true)
 		}
 	} else if backendCfg.Kubernetes != nil {
-		if node := pinnedNodeName(backendCfg.Kubernetes.PodSpec); node != "" {
-			// A pod pinned to a NotReady node would sit Pending; fall back instead.
-			if err := b.checkNodeGuard(ctx, &model.KubernetesNodeGuardConfig{NodeName: node}); err != nil {
-				return backend.ProvisionedRunner{}, backend.NewAllocationError(fmt.Errorf("pinned node %s for %s: %w", node, b.name, err), backend.ErrBackendCapacityExhausted, true)
+		if nodes := pinnedNodeNames(backendCfg.Kubernetes.PodSpec); len(nodes) > 0 {
+			// A pod pinned to a cordoned or NotReady node would sit Pending
+			// instead of falling back to the next backend; fail fast so the
+			// pool tries another backend.
+			if err := b.checkPinnedNodes(ctx, nodes); err != nil {
+				return backend.ProvisionedRunner{}, backend.NewAllocationError(fmt.Errorf("pinned nodes %s for %s: %w", strings.Join(nodes, ","), b.name, err), backend.ErrBackendCapacityExhausted, true)
 			}
 		}
 	}
@@ -270,7 +273,8 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 	maxRunners := 0
 	sharedMax := 0
 	var guard *model.KubernetesNodeGuardConfig
-	pinnedNode := ""
+	pinnedNodes := map[string]struct{}{}
+	unpinnedPool := false
 	namespaces := map[string]struct{}{}
 	for _, pool := range b.cfg.Pools {
 		cfg, ok := pool.Backends[b.name]
@@ -284,8 +288,16 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 		if cfg.Kubernetes != nil && cfg.Kubernetes.NodeGuard != nil {
 			guard = cfg.Kubernetes.NodeGuard
 		}
-		if cfg.Kubernetes != nil && pinnedNode == "" {
-			pinnedNode = pinnedNodeName(cfg.Kubernetes.PodSpec)
+		if cfg.Kubernetes != nil {
+			if nodes := pinnedNodeNames(cfg.Kubernetes.PodSpec); len(nodes) > 0 {
+				for _, node := range nodes {
+					pinnedNodes[node] = struct{}{}
+				}
+			} else {
+				unpinnedPool = true
+			}
+		} else {
+			unpinnedPool = true
 		}
 		namespaces[b.namespace(cfg)] = struct{}{}
 	}
@@ -335,10 +347,17 @@ func (b *Backend) capacity(ctx context.Context, exact bool) (result backend.Capa
 			status.NodeUnavailable = err.Error()
 			return status, nil
 		}
-	} else if !exact && pinnedNode != "" {
-		// Pods pinned to one node by nodeSelector/nodeName can only run there,
-		// so that node's readiness gates this backend like an explicit guard.
-		if err := b.checkNodeGuard(ctx, &model.KubernetesNodeGuardConfig{NodeName: pinnedNode}); err != nil {
+	} else if !exact && !unpinnedPool && len(pinnedNodes) > 0 {
+		// Pods pinned to specific nodes (nodeName, hostname nodeSelector, or
+		// required nodeAffinity hostname terms) can only run there, so those
+		// nodes being cordoned or NotReady gates this backend like an
+		// explicit guard instead of launching pods that sit Pending.
+		nodes := make([]string, 0, len(pinnedNodes))
+		for node := range pinnedNodes {
+			nodes = append(nodes, node)
+		}
+		sort.Strings(nodes)
+		if err := b.checkPinnedNodes(ctx, nodes); err != nil {
 			status.ActiveRunners = maxRunners
 			status.NodeUnavailable = err.Error()
 			return status, nil
@@ -786,20 +805,162 @@ func (b *Backend) FinishedRunners(ctx context.Context) ([]backend.FinishedRunner
 	return result, nil
 }
 
-// pinnedNodeName returns the single node a pod spec is pinned to through
-// spec.nodeName or a kubernetes.io/hostname nodeSelector, or "" when the pod
-// may schedule onto more than one node.
-func pinnedNodeName(spec map[string]any) string {
+// pinnedNodeNames returns the candidate nodes a pod spec is pinned to, or
+// nil when the pod may schedule onto nodes outside a fixed hostname set.
+// Pins are read from spec.nodeName, a kubernetes.io/hostname nodeSelector,
+// and required nodeAffinity hostname terms (matchExpressions on
+// kubernetes.io/hostname, matchFields on metadata.name, operator In). Terms
+// are alternatives, so the candidates are their union; a term without a
+// hostname In constraint leaves the pod free to land elsewhere and the
+// affinity imposes no pin. A hostname nodeSelector ANDs with the affinity
+// candidates.
+func pinnedNodeNames(spec map[string]any) []string {
 	if spec == nil {
-		return ""
+		return nil
 	}
 	if name, _ := spec["nodeName"].(string); strings.TrimSpace(name) != "" {
-		return strings.TrimSpace(name)
+		return []string{strings.TrimSpace(name)}
 	}
+	var candidates map[string]struct{}
 	if selector, ok := spec["nodeSelector"].(map[string]any); ok {
 		if name, _ := selector["kubernetes.io/hostname"].(string); strings.TrimSpace(name) != "" {
-			return strings.TrimSpace(name)
+			candidates = map[string]struct{}{strings.TrimSpace(name): {}}
 		}
 	}
-	return ""
+	if affinity, ok := spec["affinity"].(map[string]any); ok {
+		if nodeAffinity, ok := affinity["nodeAffinity"].(map[string]any); ok {
+			if required, ok := nodeAffinity["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any); ok {
+				if terms, ok := required["nodeSelectorTerms"].([]any); ok && len(terms) > 0 {
+					union := map[string]struct{}{}
+					constrained := true
+					for _, raw := range terms {
+						hosts, termConstrained := termHostnameCandidates(raw)
+						if !termConstrained {
+							constrained = false
+							break
+						}
+						for host := range hosts {
+							union[host] = struct{}{}
+						}
+					}
+					if constrained {
+						if candidates == nil {
+							candidates = union
+						} else {
+							for host := range candidates {
+								if _, ok := union[host]; !ok {
+									delete(candidates, host)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(candidates))
+	for name := range candidates {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// termHostnameCandidates extracts one nodeSelectorTerm's hostname In
+// constraint. constrained is false when the term carries no hostname In
+// expression, meaning it does not bound the pod to a fixed host set.
+func termHostnameCandidates(raw any) (map[string]struct{}, bool) {
+	term, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	var candidates map[string]struct{}
+	excluded := map[string]struct{}{}
+	for _, field := range []struct{ list, key string }{
+		{"matchExpressions", "kubernetes.io/hostname"},
+		{"matchFields", "metadata.name"},
+	} {
+		exprs, _ := term[field.list].([]any)
+		for _, rawExpr := range exprs {
+			expr, ok := rawExpr.(map[string]any)
+			if !ok || expr["key"] != field.key {
+				continue
+			}
+			values := stringValues(expr["values"])
+			switch expr["operator"] {
+			case "In":
+				if candidates == nil {
+					candidates = map[string]struct{}{}
+					for _, value := range values {
+						candidates[value] = struct{}{}
+					}
+				} else {
+					for host := range candidates {
+						found := false
+						for _, value := range values {
+							if value == host {
+								found = true
+							}
+						}
+						if !found {
+							delete(candidates, host)
+						}
+					}
+				}
+			case "NotIn":
+				for _, value := range values {
+					excluded[value] = struct{}{}
+				}
+			}
+		}
+	}
+	if candidates == nil {
+		return nil, false
+	}
+	for host := range excluded {
+		delete(candidates, host)
+	}
+	return candidates, true
+}
+
+func stringValues(raw any) []string {
+	switch values := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(values))
+		for _, value := range values {
+			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+				out = append(out, strings.TrimSpace(text))
+			}
+		}
+		return out
+	case []string:
+		out := make([]string, 0, len(values))
+		for _, value := range values {
+			if strings.TrimSpace(value) != "" {
+				out = append(out, strings.TrimSpace(value))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// checkPinnedNodes passes when at least one pinned candidate node is
+// schedulable and Ready. When none is, the error lets Provision and
+// Capacity treat the backend as exhausted so allocation falls back to the
+// next backend instead of creating a pod that sits Pending on a cordoned
+// node.
+func (b *Backend) checkPinnedNodes(ctx context.Context, names []string) error {
+	var errs []error
+	for _, name := range names {
+		if err := b.checkNodeGuard(ctx, &model.KubernetesNodeGuardConfig{NodeName: name}); err == nil {
+			return nil
+		} else {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return fmt.Errorf("no pinned node is schedulable: %w", errors.Join(errs...))
 }
