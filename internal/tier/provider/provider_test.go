@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,5 +49,24 @@ func TestEncodeDecodeSnapshotRoundTrip(t *testing.T) {
 	}
 	if got.Source != want.Source || got.Limit != want.Limit || got.Used != want.Used || got.RemainingCredit != want.RemainingCredit {
 		t.Fatalf("unexpected round trip: %+v", got)
+	}
+}
+
+func TestHTTPClientRejectsOversizedSnapshot(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"limit":100,"error":"`))
+		chunk := []byte(strings.Repeat("x", 64*1024))
+		for written := 0; written <= int(MaxSnapshotBytes)*4; written += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`"}`))
+	}))
+	defer server.Close()
+
+	_, err := NewHTTPClient(0).Snapshot(context.Background(), Request{URL: server.URL, Source: "aws-main"})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized snapshot error, got %v", err)
 	}
 }

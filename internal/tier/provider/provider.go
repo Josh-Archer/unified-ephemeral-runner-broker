@@ -79,6 +79,12 @@ func (c *HTTPClient) Snapshot(ctx context.Context, request Request) (Snapshot, e
 	return DecodeSnapshot(resp.Body, request.Source)
 }
 
+// MaxSnapshotBytes caps a provider usage snapshot body. A real snapshot is
+// a few hundred bytes.
+const MaxSnapshotBytes int64 = 1 << 20
+
+// DecodeSnapshot decodes one usage snapshot. Bodies larger than
+// MaxSnapshotBytes are rejected without being buffered in full.
 func DecodeSnapshot(reader io.Reader, source string) (Snapshot, error) {
 	var payload struct {
 		Source          string    `json:"source"`
@@ -90,7 +96,14 @@ func DecodeSnapshot(reader io.Reader, source string) (Snapshot, error) {
 		UpdatedAt       time.Time `json:"updated_at"`
 		Error           string    `json:"error"`
 	}
-	if err := json.NewDecoder(reader).Decode(&payload); err != nil {
+	body, err := io.ReadAll(io.LimitReader(reader, MaxSnapshotBytes+1))
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if int64(len(body)) > MaxSnapshotBytes {
+		return Snapshot{}, fmt.Errorf("provider snapshot exceeds %d bytes", MaxSnapshotBytes)
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&payload); err != nil {
 		return Snapshot{}, err
 	}
 	if payload.Source == "" {
