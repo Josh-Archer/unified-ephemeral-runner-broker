@@ -341,6 +341,12 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("http shutdown: %v", err)
+		return
+	}
+	// Webhook deliveries are acknowledged before they are processed. Finish
+	// the accepted ones so a rollout does not drop completed events.
+	if err := server.DrainGitHubWebhook(shutdownCtx); err != nil {
+		log.Printf("github webhook drain: %v", err)
 	}
 }
 

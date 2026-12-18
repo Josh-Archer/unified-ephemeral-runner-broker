@@ -76,6 +76,8 @@ type Store interface {
 	HoldHostedJob(hold HostedHold) (created bool, err error)
 	// ReleaseHostedJob removes the hold for a finished hosted job.
 	ReleaseHostedJob(repository string, jobID int64) (released bool, err error)
+	// ListHostedHolds returns the unexpired hosted holds, oldest first.
+	ListHostedHolds() ([]HostedHold, error)
 
 	// CountActive returns the number of scheduler-accounted allocations for pool/backend.
 	CountActive(pool model.PoolName, backend model.BackendName) int

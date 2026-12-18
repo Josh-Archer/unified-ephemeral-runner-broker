@@ -77,6 +77,7 @@ type githubWebhookMetrics struct {
 	budget       prometheus.Counter
 	skipped      *prometheus.CounterVec
 	oldestQueued prometheus.Gauge
+	hostedHolds  prometheus.Gauge
 	queue        observedQueue
 }
 
@@ -118,6 +119,10 @@ func newGitHubWebhookMetrics() *githubWebhookMetrics {
 			Name: "uecb_github_reconcile_oldest_queued_job_seconds",
 			Help: "Age in seconds of the oldest queued workflow job that matched a webhook pool during the last reconcile cycle. Zero when that cycle saw none.",
 		}),
+		hostedHolds: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "uecb_hosted_fallback_holds_active",
+			Help: "GitHub-hosted fallback jobs holding a slot against broker.maxConcurrentRunners, as of the last hosted-hold sweep.",
+		}),
 	}
 	// Export the skip counter at 0 for both units so dashboards and alerts
 	// see the series before the first skip.
@@ -128,7 +133,7 @@ func newGitHubWebhookMetrics() *githubWebhookMetrics {
 }
 
 func (m *githubWebhookMetrics) register() {
-	for _, c := range []prometheus.Collector{m.received, m.matched, m.ignored, m.enqueued, m.expired, m.pageCap, m.budget, m.skipped, m.oldestQueued, &m.queue} {
+	for _, c := range []prometheus.Collector{m.received, m.matched, m.ignored, m.enqueued, m.expired, m.pageCap, m.budget, m.skipped, m.oldestQueued, m.hostedHolds, &m.queue} {
 		if err := prometheus.Register(c); err != nil {
 			if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
 				panic(err)
@@ -203,6 +208,8 @@ type githubWebhookHandler struct {
 	workCh   chan githubWebhookWork
 	inflight sync.WaitGroup
 
+	hostedSweep hostedHoldSweepState
+
 	seenReposMu sync.Mutex
 	admitMu     sync.Mutex
 	admitCache  map[string]runAdmitDecision
@@ -272,6 +279,28 @@ func (s *Server) WaitGitHubWebhookIdle() {
 		return
 	}
 	s.githubWebhook.inflight.Wait()
+}
+
+// DrainGitHubWebhook waits, up to ctx, for accepted deliveries to finish
+// processing. Call it only after the HTTP server has shut down, so no new
+// delivery can be accepted while it waits. Deliveries still pending when ctx
+// ends are lost; the hosted-hold sweep and the queued-job reconcile recover
+// their effects.
+func (s *Server) DrainGitHubWebhook(ctx context.Context) error {
+	if s == nil || s.githubWebhook == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		s.githubWebhook.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (h *githubWebhookHandler) runWebhookWorker() {
@@ -603,6 +632,13 @@ func (s *Server) ReconcileQueuedGitHubJobs(ctx context.Context) (int, error) {
 		ctx = context.Background()
 	}
 	h := s.githubWebhook
+	// Hosted holds come from webhooks for jobs outside every webhook pool,
+	// so they are swept even when no queued-run scan is needed.
+	if released, err := h.sweepHostedHolds(ctx); err != nil {
+		log.Printf("hosted fallback: hold sweep: %v", err)
+	} else if released > 0 {
+		log.Printf("hosted fallback: hold sweep released %d fleet slots", released)
+	}
 	// Pools in scale-set allocate mode take demand from message statistics.
 	// When every webhook pool is one of those, do not list queued runs at all.
 	if !h.service.queuedReconcileNeeded() {

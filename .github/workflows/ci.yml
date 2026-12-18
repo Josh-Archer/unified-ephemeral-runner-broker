@@ -37,7 +37,19 @@ jobs:
           go-version-file: go.mod
 
       - name: Postgres webhook inbox integration tests
-        run: go test ./internal/api -run '^TestPostgresWebhookInbox' -count=1 -v
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./internal/api -run '^TestPostgresWebhookInbox' -count=1 -v | tee api-postgres.log
+          # A skipped test here means the PostgreSQL path did not run.
+          if grep -q -- '--- SKIP' api-postgres.log; then
+            echo "::error::PostgreSQL webhook inbox tests were skipped"
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS' api-postgres.log; then
+            echo "::error::No PostgreSQL webhook inbox tests ran"
+            exit 1
+          fi
 
       - name: Postgres state store integration tests
         shell: bash
@@ -47,6 +59,10 @@ jobs:
           # A skipped test here means the PostgreSQL path did not run.
           if grep -q -- '--- SKIP' store-postgres.log; then
             echo "::error::PostgreSQL state store tests were skipped"
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS' store-postgres.log; then
+            echo "::error::No PostgreSQL state store tests ran"
             exit 1
           fi
 
@@ -106,6 +122,15 @@ jobs:
             echo "SLO dashboard rendered while disabled" >&2
             exit 1
           fi
+          # The Role reads every Secret by default and only the listed ones
+          # when rbac.secretNames is set.
+          if grep -q 'resourceNames:' /tmp/uecb-helm.yaml; then
+            echo "Default Role scoped secrets without rbac.secretNames" >&2
+            exit 1
+          fi
+          helm template uecb charts/unified-ephemeral-runner-broker \
+            --set-json 'rbac.secretNames=["uecb-github-app","uecb-state-store"]' >/tmp/uecb-helm-rbac.yaml
+          grep -qF 'resourceNames: ["uecb-github-app","uecb-state-store"]' /tmp/uecb-helm-rbac.yaml
           kubectl kustomize examples/gitops/kustomize/base >/tmp/uecb-kustomize.yaml
 
       - name: Render GitOps pack variants

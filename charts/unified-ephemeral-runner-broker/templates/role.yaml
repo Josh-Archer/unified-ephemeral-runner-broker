@@ -5,4 +5,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
+    {{- with (.Values.rbac | default dict).secretNames }}
+    resourceNames: {{ toJson . }}
+    {{- end }}
     verbs: ["get"]

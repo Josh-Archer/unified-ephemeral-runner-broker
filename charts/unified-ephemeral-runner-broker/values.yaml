@@ -13,6 +13,14 @@ serviceAccount:
   annotations: {}
   name: ""
 
+rbac:
+  # Secrets the broker's Role may read. Empty (the default) grants get on every
+  # Secret in the release namespace. To scope it, list every secret your config
+  # references: the GitHub App and webhook secrets, the state-store DSN, each
+  # backend's credentials and any webhook signing or session secrets. A secret
+  # left out cannot be read, and the pool or feature that needs it fails.
+  secretNames: []
+
 service:
   type: ClusterIP
   port: 8080
