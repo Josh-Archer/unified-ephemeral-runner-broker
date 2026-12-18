@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
@@ -33,6 +34,8 @@ type HTTPSession struct {
 	session Session
 	// Refresh replaces the session after one 401. Nil means a 401 fails the poll.
 	Refresh func(ctx context.Context, expired Session) (Session, error)
+	// ackTimeout overrides MessageAckTimeout in tests. Zero uses the default.
+	ackTimeout time.Duration
 }
 
 // NewHTTPSession returns a session client. The caller's http.Client is not modified.
@@ -112,7 +115,15 @@ func (c *HTTPSession) getMessage(ctx context.Context, session Session, lastMessa
 }
 
 // DeleteMessage acknowledges a message. A 401 refreshes once when Refresh is set.
+// The whole call, refresh and retry included, is bounded by MessageAckTimeout
+// because callers ack with a context that does not expire.
 func (c *HTTPSession) DeleteMessage(ctx context.Context, messageID int) error {
+	timeout := c.ackTimeout
+	if timeout <= 0 {
+		timeout = MessageAckTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	err := c.deleteMessage(ctx, c.Session(), messageID)
 	if err == nil || !errors.Is(err, ErrTokenExpired) || c.Refresh == nil {
 		return err
