@@ -339,7 +339,7 @@ func nodeBody(name string, unschedulable bool) string {
 }
 
 func TestAffinityPinnedCordonedNodeGatesCapacityAndProvision(t *testing.T) {
-	// Regression (2026-12-18): homelab2 was cordoned, but the backend pinning
+	// Regression (2026-12-18): the pinned node was cordoned, but the backend pinning
 	// runners to it via required nodeAffinity still allocated, and the pod
 	// sat Pending instead of the pool falling back to another backend.
 	api := &fakeAPI{responses: map[string]response{
