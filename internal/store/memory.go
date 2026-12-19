@@ -170,6 +170,12 @@ func (m *Memory) ReleaseHostedJob(repository string, jobID int64) (bool, error) 
 	return ok, nil
 }
 
+func (m *Memory) ListHostedHolds() ([]HostedHold, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return activeHolds(m.hosted, time.Now()), nil
+}
+
 func (m *Memory) CountActive(pool model.PoolName, backend model.BackendName) int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

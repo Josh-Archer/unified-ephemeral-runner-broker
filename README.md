@@ -875,8 +875,12 @@ With a positive limit, GitHub-hosted fallback shares the same limit:
   `selfHostedOnlyRepositories`) whose labels are all the pool's `hostedValue`
   takes one slot. The matching `completed` event frees it. The broker cannot
   tell a job routed by the overflow variable from one that names the hosted
-  label directly, so both count. A lost `completed` event frees its slot after
-  seven hours.
+  label directly, so both count. If the `completed` event is lost, the leader
+  finds out during the queued-job reconcile: it looks up each hold older than
+  two minutes at GitHub (at most 10 calls a cycle, each hold at most every five
+  minutes) and frees the slot once GitHub reports the job completed or no longer
+  has it. A hold that cannot be checked frees its slot after seven hours.
+  `uecb_hosted_fallback_holds_active` reports how many hosted jobs hold slots.
 - The hosted slots live in the shared state store (a `uecb_hosted_holds` table
   in PostgreSQL) beside allocations, so every replica and every pool sees
   them. They appear in capacity matrix headroom and make new broker

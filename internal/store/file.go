@@ -316,6 +316,12 @@ func (f *File) ReleaseHostedJob(repository string, jobID int64) (bool, error) {
 	return true, nil
 }
 
+func (f *File) ListHostedHolds() ([]HostedHold, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return activeHolds(f.hosted, time.Now()), nil
+}
+
 func (f *File) CountActive(pool model.PoolName, backend model.BackendName) int {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

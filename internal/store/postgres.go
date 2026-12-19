@@ -408,6 +408,29 @@ func (p *Postgres) ReleaseHostedJob(repository string, jobID int64) (bool, error
 	return n > 0, err
 }
 
+func (p *Postgres) ListHostedHolds() ([]HostedHold, error) {
+	rows, err := p.db.Query(`
+SELECT key, repository, job_id, pool, created_at, expires_at FROM uecb_hosted_holds
+WHERE expires_at > NOW()
+ORDER BY created_at, key
+`)
+	if err != nil {
+		return nil, fmt.Errorf("list hosted holds: %w", err)
+	}
+	defer rows.Close()
+	var out []HostedHold
+	for rows.Next() {
+		var hold HostedHold
+		var pool string
+		if err := rows.Scan(&hold.Key, &hold.Repository, &hold.JobID, &pool, &hold.CreatedAt, &hold.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("scan hosted hold: %w", err)
+		}
+		hold.Pool = model.PoolName(pool)
+		out = append(out, hold)
+	}
+	return out, rows.Err()
+}
+
 func (p *Postgres) CountActive(pool model.PoolName, backend model.BackendName) int {
 	var active int
 	err := p.db.QueryRow(`
