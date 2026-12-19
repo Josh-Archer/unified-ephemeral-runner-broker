@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,10 +209,37 @@ func CapacityStatusFromJSON(payload CapacityJSON) CapacityStatus {
 	return status
 }
 
+// MaxResponseBytes caps a backend's 2xx JSON response (dispatch result or
+// capacity_url poll). The real payloads are a few hundred bytes. The cap stops
+// a misbehaving endpoint from making the broker buffer an unbounded body.
+const MaxResponseBytes int64 = 1 << 20
+
+// ErrResponseTooLarge reports a response body that exceeded its byte limit.
+var ErrResponseTooLarge = errors.New("response body too large")
+
+// DecodeJSONLimited decodes the first JSON value from at most limit bytes of r.
+// A body over limit fails with ErrResponseTooLarge before any decode. An empty
+// body returns io.EOF, as json.Decoder does, so callers can keep tolerating
+// empty 2xx responses.
+func DecodeJSONLimited(r io.Reader, limit int64, v any) error {
+	if limit <= 0 {
+		limit = MaxResponseBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > limit {
+		return fmt.Errorf("%w: exceeds %d bytes", ErrResponseTooLarge, limit)
+	}
+	return json.NewDecoder(bytes.NewReader(body)).Decode(v)
+}
+
 // DecodeCapacityJSON decodes a capacity_url response body into CapacityStatus.
+// Bodies larger than MaxResponseBytes are rejected.
 func DecodeCapacityJSON(r io.Reader) (CapacityStatus, error) {
 	var payload CapacityJSON
-	if err := json.NewDecoder(r).Decode(&payload); err != nil && err != io.EOF {
+	if err := DecodeJSONLimited(r, MaxResponseBytes, &payload); err != nil && err != io.EOF {
 		return CapacityStatus{}, err
 	}
 	return CapacityStatusFromJSON(payload), nil

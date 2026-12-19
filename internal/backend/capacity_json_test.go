@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -91,5 +93,37 @@ func TestDecodeCapacityJSONWithFreeSlotsZeroAndMax(t *testing.T) {
 	}
 	if status.MaxRunners != 3 || FreeSlots(status) != 0 {
 		t.Fatalf("unexpected status %+v free=%d", status, FreeSlots(status))
+	}
+}
+
+func TestDecodeCapacityJSONRejectsOversizedBody(t *testing.T) {
+	body := `{"max_runners":5,"pad":"` + strings.Repeat("x", int(MaxResponseBytes)) + `"}`
+	_, err := DecodeCapacityJSON(strings.NewReader(body))
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge, got %v", err)
+	}
+}
+
+func TestDecodeCapacityJSONEmptyBodyIsZeroStatus(t *testing.T) {
+	status, err := DecodeCapacityJSON(strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("empty body: %v", err)
+	}
+	if status != (CapacityStatus{}) {
+		t.Fatalf("expected zero status, got %+v", status)
+	}
+}
+
+func TestDecodeJSONLimitedBoundary(t *testing.T) {
+	var v map[string]string
+	exact := `{"k":"` + strings.Repeat("x", 10) + `"}`
+	if err := DecodeJSONLimited(strings.NewReader(exact), int64(len(exact)), &v); err != nil {
+		t.Fatalf("body at limit should decode: %v", err)
+	}
+	if err := DecodeJSONLimited(strings.NewReader(exact), int64(len(exact)-1), &v); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("body one byte over limit should fail, got %v", err)
+	}
+	if err := DecodeJSONLimited(strings.NewReader(""), 10, &v); err != io.EOF {
+		t.Fatalf("empty body should return io.EOF, got %v", err)
 	}
 }

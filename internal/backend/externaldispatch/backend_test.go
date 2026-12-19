@@ -744,3 +744,69 @@ func TestProvisionOwnerScopeRegistersOnRequestingRepository(t *testing.T) {
 		t.Fatal("a repository outside the owner must not get a runner")
 	}
 }
+
+// streamOversizedJSON writes a syntactically valid JSON object larger than
+// backend.MaxResponseBytes in chunks, the way a misbehaving adapter would.
+func streamOversizedJSON(w http.ResponseWriter, prefix string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(prefix + `"pad":"`))
+	chunk := []byte(strings.Repeat("x", 64*1024))
+	for written := 0; written <= int(backend.MaxResponseBytes)*4; written += len(chunk) {
+		if _, err := w.Write(chunk); err != nil {
+			return
+		}
+	}
+	_, _ = w.Write([]byte(`"}`))
+}
+
+func TestProvisionRejectsOversizedDispatchResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streamOversizedJSON(w, `{"execution_id":"run-1","metadata":{`)
+	}))
+	defer server.Close()
+
+	dispatchBackend := New(model.BackendCodeBuild, newRepoScopedConfig(), staticSecrets{
+		"uecb-codebuild": {secretKeyDispatchURL: server.URL},
+	})
+	_, err := dispatchBackend.Provision(context.Background(), model.AllocationRequest{
+		Pool: model.PoolLite, JobTimeout: time.Minute,
+	}, model.AllocationStatus{ID: "big", Pool: model.PoolLite})
+	if !errors.Is(err, backend.ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge, got %v", err)
+	}
+}
+
+func TestProvisionAcceptsEmptyChunkedDispatchResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Flushing with no body forces chunked encoding (ContentLength -1).
+		w.(http.Flusher).Flush()
+	}))
+	defer server.Close()
+
+	dispatchBackend := New(model.BackendCodeBuild, newRepoScopedConfig(), staticSecrets{
+		"uecb-codebuild": {secretKeyDispatchURL: server.URL},
+	})
+	provisioned, err := dispatchBackend.Provision(context.Background(), model.AllocationRequest{
+		Pool: model.PoolLite, JobTimeout: time.Minute,
+	}, model.AllocationStatus{ID: "empty", Pool: model.PoolLite})
+	if err != nil {
+		t.Fatalf("empty dispatch body should succeed: %v", err)
+	}
+	if provisioned.RunnerLabel != "uecb-codebuild-empty" {
+		t.Fatalf("unexpected runner label %q", provisioned.RunnerLabel)
+	}
+}
+
+func TestCapacityRejectsOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streamOversizedJSON(w, `{"max_runners":5,`)
+	}))
+	defer server.Close()
+
+	dispatchBackend := New(model.BackendCodeBuild, newRepoScopedConfig(), staticSecrets{
+		"uecb-codebuild": {secretKeyCapacityURL: server.URL},
+	})
+	if _, err := dispatchBackend.Capacity(context.Background()); !errors.Is(err, backend.ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge, got %v", err)
+	}
+}
