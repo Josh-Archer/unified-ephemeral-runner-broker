@@ -213,7 +213,10 @@ type githubWebhookHandler struct {
 	seenReposMu sync.Mutex
 	admitMu     sync.Mutex
 	admitCache  map[string]runAdmitDecision
-	seenRepos   map[string]time.Time
+	// admitSweepAt is the admitCache size that triggers the next sweep of
+	// expired decisions (uecb#327).
+	admitSweepAt int
+	seenRepos    map[string]time.Time
 }
 
 // repoScanner walks the repository list round-robin. It keeps the repository
@@ -587,6 +590,11 @@ const (
 	// config change rolls the pod via checksum/broker-config, which drops
 	// this cache.
 	actorNotAllowedCacheTTL = 10 * time.Minute
+	// admitCacheSweepFloor is the smallest admitCache size that triggers a
+	// sweep of expired decisions. After a sweep the next threshold is twice
+	// the surviving size (never below the floor), so eviction is amortized
+	// O(1) per insert and the cache stays proportional to live decisions.
+	admitCacheSweepFloor = 1024
 )
 
 // ErrReconcileRateLimited reports a reconcile pass skipped or cut short because
@@ -1662,9 +1670,27 @@ func (h *githubWebhookHandler) rememberRunDecision(repository string, runID int6
 	if h.admitCache == nil {
 		h.admitCache = map[string]runAdmitDecision{}
 	}
+	now := h.service.now()
 	key := runAdmitKey(repository, runID)
-	prev := h.admitCache[key]
-	h.admitCache[key] = runAdmitDecision{reason: reason, until: h.service.now().Add(ttl), queuedSince: prev.queuedSince}
+	prev, exists := h.admitCache[key]
+	if !exists && len(h.admitCache) >= max(h.admitSweepAt, admitCacheSweepFloor) {
+		h.sweepAdmitCacheLocked(now)
+	}
+	h.admitCache[key] = runAdmitDecision{reason: reason, until: now.Add(ttl), queuedSince: prev.queuedSince}
+}
+
+// sweepAdmitCacheLocked drops expired run decisions. Without it the cache
+// kept one entry per workflow run ever checked for the life of the pod
+// (uecb#327). An expired decision is rebuilt by the next checkWorkflowRun, and
+// processRun re-records queuedSince after process recreates the entry.
+// Caller must hold h.admitMu.
+func (h *githubWebhookHandler) sweepAdmitCacheLocked(now time.Time) {
+	for key, decision := range h.admitCache {
+		if !now.Before(decision.until) {
+			delete(h.admitCache, key)
+		}
+	}
+	h.admitSweepAt = max(2*len(h.admitCache), admitCacheSweepFloor)
 }
 
 func (h *githubWebhookHandler) noteRunQueuedSince(repository string, runID int64, since time.Time) {
