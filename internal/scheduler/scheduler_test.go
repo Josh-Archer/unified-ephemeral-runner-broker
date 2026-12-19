@@ -927,3 +927,31 @@ func TestPriorityFairShareTenantLogPrunesIdlePools(t *testing.T) {
 		t.Fatalf("full log len = %d, want 2 (both entries still inside the 30m window)", got)
 	}
 }
+
+func TestWeightedBackendsClampsOversizeWeight(t *testing.T) {
+	pool := poolByName(model.PoolLite)
+	pool.Scheduler = NameWeightedRoundRobin
+	pool.Backends = map[model.BackendName]model.BackendConfig{
+		model.BackendARC:       {Enabled: true, Healthy: true, MaxRunners: 10, Weight: 50_000_000},
+		model.BackendCodeBuild: {Enabled: true, Healthy: true, MaxRunners: 10, Weight: -4},
+	}
+
+	ring := weightedBackends(pool)
+	counts := map[model.BackendName]int{}
+	for _, backend := range ring {
+		counts[backend]++
+	}
+	if counts[model.BackendARC] != model.MaxPercentageWeight || counts[model.BackendCodeBuild] != 1 || len(ring) != model.MaxPercentageWeight+1 {
+		t.Fatalf("ring counts = %v (len %d); want arc=%d codebuild=1", counts, len(ring), model.MaxPercentageWeight)
+	}
+
+	allocs := testing.AllocsPerRun(1, func() {
+		selected, err := NewWeightedRoundRobin().Reserve(pool, allocationRequest(nil, "tenant-a", ""))
+		if err != nil || selected != model.BackendARC {
+			t.Fatalf("reserve = %s, %v; want arc", selected, err)
+		}
+	})
+	if allocs > 100 {
+		t.Fatalf("reserve allocations = %v; oversize weight should not build a large ring", allocs)
+	}
+}

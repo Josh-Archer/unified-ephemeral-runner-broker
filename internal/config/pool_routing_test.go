@@ -25,6 +25,12 @@ func TestLoadPoolRoutingMode(t *testing.T) {
 		{name: "unknown", field: "routingMode: random", wantErr: "pools[lite].routingMode"},
 		{name: "negative weight", field: "routingMode: percentage", weight: -1, wantErr: "pools[lite].backends[arc].weight"},
 		{name: "oversize weight", field: "routingMode: percentage", weight: 101, wantErr: "pools[lite].backends[arc].weight"},
+		{name: "weighted round robin", field: "scheduler: weighted-round-robin", weight: 100, mode: model.RoutingOverflow},
+		{name: "weighted round robin oversize weight", field: "scheduler: weighted-round-robin", weight: 50000000, wantErr: "pools[lite].backends[arc].weight must be between 0 and 100 with scheduler weighted-round-robin"},
+		{name: "weighted round robin mixed case oversize weight", field: "scheduler: Weighted-Round-Robin", weight: 101, wantErr: "pools[lite].backends[arc].weight"},
+		{name: "weighted round robin negative weight", field: "scheduler: weighted-round-robin", weight: -1, wantErr: "pools[lite].backends[arc].weight"},
+		{name: "round robin scheduler ignores weight", field: "scheduler: round-robin", weight: 500, mode: model.RoutingOverflow},
+		{name: "round robin mode ignores weight", field: "routingMode: round-robin", weight: 500, mode: model.RoutingRoundRobin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "broker.yaml")

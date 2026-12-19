@@ -115,9 +115,16 @@ func backendAvailable(cfg model.BackendConfig, active int, activeBackend int) bo
 	return true
 }
 
+// backendWeight returns the number of ring slots for a backend. Config
+// validation bounds weights wherever they are used; the clamp keeps a config
+// that skipped validation from building an unbounded ring on every Reserve.
 func backendWeight(cfg model.BackendConfig) int {
-	if cfg.Weight > 0 {
+	switch {
+	case cfg.Weight > model.MaxPercentageWeight:
+		return model.MaxPercentageWeight
+	case cfg.Weight > 0:
 		return cfg.Weight
+	default:
+		return 1
 	}
-	return 1
 }

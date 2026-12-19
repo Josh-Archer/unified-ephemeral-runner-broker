@@ -826,6 +826,8 @@ Set `pools[].routingMode` to choose how the broker places unpinned allocations a
 | `round-robin` | Rotate through eligible backends that have free slots. Each backend gets one turn per cycle. |
 | `percentage` | Rotate through eligible backends with `pools[].backends.<name>.weight` turns per cycle. Omitted weights or `0` count as one turn. Positive weights can range from 1 to 100. |
 
+The 1 to 100 weight bound also applies to an `overflow` pool that sets `scheduler: weighted-round-robin`, where weights shape the pick within a lane. Other schedulers ignore `weight`, so it is not checked for them.
+
 For example, add the following routing fields to a pool with ARC and CodeBuild to reserve 75% of allocations on ARC and 25% on CodeBuild when both stay eligible and have free slots.
 
 ```yaml

@@ -123,15 +123,44 @@ func validateAll(cfg model.BrokerConfig) error {
 func validatePoolRouting(cfg model.BrokerConfig) error {
 	for _, pool := range cfg.Pools {
 		switch pool.EffectiveRoutingMode() {
-		case model.RoutingOverflow, model.RoutingRoundRobin:
-		case model.RoutingPercentage:
-			for name, backend := range pool.Backends {
-				if backend.Weight < 0 || backend.Weight > model.MaxPercentageWeight {
-					return fmt.Errorf("pools[%s].backends[%s].weight must be between 0 and %d in percentage mode (0 defaults to 1)", pool.Name, name, model.MaxPercentageWeight)
+		case model.RoutingRoundRobin:
+		case model.RoutingOverflow:
+			// Under overflow, scheduler: weighted-round-robin (alone or as the
+			// fair-share tie-breaker) expands each backend into weight ring slots
+			// on every reservation, so the weight needs the same bound.
+			if strings.EqualFold(strings.TrimSpace(pool.Scheduler), weightedRoundRobinScheduler) {
+				if err := validateBackendWeights(pool, "with scheduler "+weightedRoundRobinScheduler); err != nil {
+					return err
 				}
+			}
+		case model.RoutingPercentage:
+			if err := validateBackendWeights(pool, "in percentage mode"); err != nil {
+				return err
 			}
 		default:
 			return fmt.Errorf("pools[%s].routingMode must be overflow, round-robin, or percentage", pool.Name)
+		}
+	}
+	return nil
+}
+
+// weightedRoundRobinScheduler matches scheduler.NameWeightedRoundRobin. The
+// config package cannot import scheduler, so the name is repeated here.
+const weightedRoundRobinScheduler = "weighted-round-robin"
+
+// validateBackendWeights bounds backend weights wherever the scheduler expands
+// them into a rotation ring: an unbounded weight allocates that many ring slots
+// per reservation.
+func validateBackendWeights(pool model.PoolConfig, where string) error {
+	names := make([]string, 0, len(pool.Backends))
+	for name := range pool.Backends {
+		names = append(names, string(name))
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		weight := pool.Backends[model.BackendName(name)].Weight
+		if weight < 0 || weight > model.MaxPercentageWeight {
+			return fmt.Errorf("pools[%s].backends[%s].weight must be between 0 and %d %s (0 defaults to 1)", pool.Name, name, model.MaxPercentageWeight, where)
 		}
 	}
 	return nil
