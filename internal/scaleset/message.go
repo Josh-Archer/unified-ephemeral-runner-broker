@@ -23,6 +23,12 @@ const (
 	// MessagePollTimeout is the per-attempt ceiling for one long poll. The
 	// service holds an empty poll for about 50 seconds.
 	MessagePollTimeout = 2 * time.Minute
+
+	// MessageAckTimeout bounds one DeleteMessage call, including a token
+	// refresh and the retry after a 401. The listener acks with a context
+	// that ignores cancellation so a scaled message is never replayed; this
+	// deadline keeps a stalled DELETE from hanging the listener forever.
+	MessageAckTimeout = 30 * time.Second
 )
 
 // Statistic is the scale-set snapshot carried on every session and message.

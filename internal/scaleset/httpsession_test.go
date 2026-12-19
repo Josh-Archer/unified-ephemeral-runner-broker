@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
@@ -185,5 +186,86 @@ func TestHTTPClientsFromSecret(t *testing.T) {
 		t.Fatal("expected missing key")
 	} else if strings.Contains(err.Error(), "tok") {
 		t.Fatalf("error leaked a token: %v", err)
+	}
+}
+
+func TestHTTPSessionDeleteMessageTimesOutOnStalledServer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	// A nil client is what cmd/broker passes in production (http.DefaultClient,
+	// no timeout). The ack context below never expires, like the listener's.
+	client := NewHTTPSession(Session{
+		SessionID:               "sess-1",
+		MessageQueueURL:         srv.URL + "/queue",
+		MessageQueueAccessToken: "token",
+		Statistics:              &Statistic{},
+	}, nil)
+	client.ackTimeout = 100 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		done <- client.DeleteMessage(context.WithoutCancel(context.Background()), 7)
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err=%v, want deadline exceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DeleteMessage hung on a stalled server")
+	}
+}
+
+func TestHTTPSessionDeleteMessageAckTimeoutCoversRefresh(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	client := NewHTTPSession(Session{
+		SessionID:               "sess-1",
+		MessageQueueURL:         srv.URL + "/queue",
+		MessageQueueAccessToken: "old",
+		Statistics:              &Statistic{},
+	}, srv.Client())
+	client.ackTimeout = 100 * time.Millisecond
+	client.Refresh = func(ctx context.Context, _ Session) (Session, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("refresh ctx has no deadline")
+		}
+		<-ctx.Done()
+		return Session{}, ctx.Err()
+	}
+	start := time.Now()
+	err := client.DeleteMessage(context.WithoutCancel(context.Background()), 7)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err=%v, want deadline exceeded", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("refresh was not bounded by the ack timeout")
+	}
+}
+
+func TestHTTPSessionDeleteMessageSucceeds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/queue/7" {
+			t.Errorf("got %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	client := NewHTTPSession(Session{
+		SessionID:               "sess-1",
+		MessageQueueURL:         srv.URL + "/queue",
+		MessageQueueAccessToken: "token",
+		Statistics:              &Statistic{},
+	}, nil)
+	if err := client.DeleteMessage(context.Background(), 7); err != nil {
+		t.Fatal(err)
 	}
 }
