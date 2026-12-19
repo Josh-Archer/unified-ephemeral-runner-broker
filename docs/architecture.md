@@ -214,8 +214,9 @@ Headers:
 
 Deliveries are asynchronous and best-effort. Transient failures (network,
 408/429/5xx) retry with exponential backoff up to `maxAttempts`. Permanent
-client errors (4xx other than 408/429) are not retried. Webhook failures never
-block allocation state transitions.
+client errors (4xx other than 408/429) are not retried. Redirects (3xx) are
+never followed and fail the delivery without retry; configure the final
+endpoint URL. Webhook failures never block allocation state transitions.
 
 ## Runner Scale Set listener
 
