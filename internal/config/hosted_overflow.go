@@ -80,6 +80,12 @@ func validateHostedOverflow(cfg model.BrokerConfig) error {
 		if overflow.IncludedMinutes < 0 {
 			return fmt.Errorf("%s.includedMinutes must not be negative", prefix)
 		}
+		if overflow.HostedRatio < 0 || overflow.HostedRatio > 1 {
+			return fmt.Errorf("%s.hostedRatio must be between 0 and 1", prefix)
+		}
+		if overflow.HostedPeriod < 0 || (overflow.HostedPeriod > 0 && overflow.HostedPeriod < time.Minute) {
+			return fmt.Errorf("%s.hostedPeriod must be at least 1m", prefix)
+		}
 	}
 	return nil
 }

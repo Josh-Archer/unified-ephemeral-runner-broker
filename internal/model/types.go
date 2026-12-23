@@ -790,6 +790,14 @@ type HostedOverflowConfig struct {
 	// IncludedMinutes is the monthly GitHub-hosted minute allowance used by
 	// the last-resort workflow-job duration estimate. Defaults to 2000.
 	IncludedMinutes float64 `yaml:"includedMinutes,omitempty" json:"includedMinutes,omitempty"`
+	// HostedRatio is the fraction (0..1) of each HostedPeriod during which the
+	// variable is proactively set to HostedValue even while the pool is keeping
+	// up, under the same self-hosted-only, fleet-limit, and budget guards.
+	// Zero disables the duty cycle (overflow-only).
+	HostedRatio float64 `yaml:"hostedRatio,omitempty" json:"hostedRatio,omitempty"`
+	// HostedPeriod is the duration of one duty-cycle window when HostedRatio > 0.
+	// Defaults to 10m; when set, must be at least 1m.
+	HostedPeriod time.Duration `yaml:"hostedPeriod,omitempty" json:"hostedPeriod,omitempty"`
 }
 
 // PoolScaleSetConfig names the Runner Scale Set that feeds one pool.

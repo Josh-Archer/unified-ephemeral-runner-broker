@@ -57,8 +57,11 @@ func TestValidateHostedOverflow(t *testing.T) {
 		"duplicate": {func(p *model.PoolConfig, _ *model.BrokerConfig) {
 			p.HostedOverflow.Repositories = []string{"o/r", "O/R"}
 		}, "twice"},
-		"saturate too short":  {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.SaturateAfter = 5 * time.Second }, "saturateAfter"},
-		"budget without tier": {func(_ *model.PoolConfig, c *model.BrokerConfig) { c.Broker.TierRouting.Enabled = false }, "tierRouting"},
+		"saturate too short":      {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.SaturateAfter = 5 * time.Second }, "saturateAfter"},
+		"hostedRatio negative":    {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.HostedRatio = -0.1 }, "hostedRatio"},
+		"hostedRatio over one":    {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.HostedRatio = 1.1 }, "hostedRatio"},
+		"hostedPeriod too short":  {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.HostedPeriod = 30 * time.Second }, "hostedPeriod"},
+		"budget without tier":     {func(_ *model.PoolConfig, c *model.BrokerConfig) { c.Broker.TierRouting.Enabled = false }, "tierRouting"},
 		"bad budget rule":     {func(p *model.PoolConfig, _ *model.BrokerConfig) { p.HostedOverflow.BudgetRules[0].HardLimitRatio = 2 }, "github-hosted"},
 	}
 	for name, tc := range cases {
@@ -102,6 +105,8 @@ pools:
       repositories: [Josh-Archer/DeskQuest]
       selfHostedOnlyRepositories: [Josh-Archer/DeskQuest]
       saturateAfter: 3m
+      hostedRatio: 0.3
+      hostedPeriod: 10m
       budgetRules:
         - name: github-actions-minutes
           usageQuery: github_minutes_ratio
@@ -134,6 +139,9 @@ pools:
 	}
 	if len(overflow.SelfHostedOnlyRepositories) != 1 || overflow.SelfHostedOnlyRepositories[0] != "Josh-Archer/DeskQuest" {
 		t.Fatalf("selfHostedOnlyRepositories = %v", overflow.SelfHostedOnlyRepositories)
+	}
+	if overflow.HostedRatio != 0.3 || overflow.HostedPeriod != 10*time.Minute {
+		t.Fatalf("duty cycle = ratio:%v period:%v", overflow.HostedRatio, overflow.HostedPeriod)
 	}
 }
 
