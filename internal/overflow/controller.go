@@ -22,6 +22,7 @@ import (
 const (
 	defaultSaturateAfter   = 2 * time.Minute
 	defaultRecoverAfter    = 5 * time.Minute
+	defaultHostedPeriod    = 10 * time.Minute
 	defaultBillingTokenEnv = "GITHUB_BILLING_TOKEN"
 	defaultIncludedUSD     = 12.0
 	defaultHardLimitRatio  = 0.9
@@ -140,6 +141,12 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 	for _, pool := range c.pools {
 		cfg := pool.HostedOverflow
 		backedUp := c.updatePoolState(pool.Name, cfg, allocations, now)
+		dutyHosted, dutyReason := dutyCycleState(cfg, now)
+		wantHosted := backedUp || dutyHosted
+		activeReason := "pool backed up"
+		if !backedUp && dutyHosted {
+			activeReason = dutyReason
+		}
 		var budgetChecked, budgetOK bool
 		var budgetReason string
 		for _, repository := range cfg.Repositories {
@@ -156,18 +163,18 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 			if selfHostedOnly {
 				reason = "repository pinned to self-hosted"
 			}
-			if backedUp && !selfHostedOnly && !fleetRoom {
+			if wantHosted && !selfHostedOnly && !fleetRoom {
 				reason = fleetReason
 			}
-			if backedUp && !selfHostedOnly && fleetRoom {
+			if wantHosted && !selfHostedOnly && fleetRoom {
 				private, err := c.isPrivate(ctx, repository, now)
 				switch {
 				case err != nil:
 					errs = append(errs, fmt.Errorf("read visibility of %s: %w", repository, err))
-					reason = "pool backed up, visibility unknown"
+					reason = activeReason + ", visibility unknown"
 				case !private:
 					want = strings.TrimSpace(cfg.HostedValue)
-					reason = "pool backed up, public repository"
+					reason = activeReason + ", public repository"
 				default:
 					if !budgetChecked {
 						budgetOK, budgetReason = c.budgetAvailable(ctx, pool.Name, cfg, now)
@@ -176,7 +183,7 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 					if budgetOK {
 						want = strings.TrimSpace(cfg.HostedValue)
 					}
-					reason = "pool backed up, " + budgetReason
+					reason = activeReason + ", " + budgetReason
 				}
 			}
 			key := string(pool.Name) + "|" + strings.ToLower(repository)
@@ -200,6 +207,31 @@ func (c *Controller) Reconcile(ctx context.Context, now time.Time) error {
 // fleetRoom reports whether the shared fleet limit has a free slot for a
 // hosted job. Without a limit there is always room. An unreadable count is
 // treated as full so a store failure never opens an unbounded hosted route.
+func dutyCycleState(cfg *model.HostedOverflowConfig, now time.Time) (bool, string) {
+	if cfg.HostedRatio <= 0 {
+		return false, ""
+	}
+	period := cfg.HostedPeriod
+	if period <= 0 {
+		period = defaultHostedPeriod
+	}
+	if cfg.HostedRatio >= 1 {
+		return true, fmt.Sprintf("duty cycle (100%%/%s)", period)
+	}
+	periodNS := period.Nanoseconds()
+	if periodNS <= 0 {
+		return false, ""
+	}
+	elapsed := now.UTC().UnixNano() % periodNS
+	if elapsed < 0 {
+		elapsed += periodNS
+	}
+	if float64(elapsed) < cfg.HostedRatio*float64(periodNS) {
+		return true, fmt.Sprintf("duty cycle (%.0f%%/%s)", cfg.HostedRatio*100, period)
+	}
+	return false, ""
+}
+
 func (c *Controller) fleetRoom() (bool, string) {
 	if c.fleetLimit <= 0 {
 		return true, ""

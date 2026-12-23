@@ -434,3 +434,83 @@ func TestFleetLimitFailsClosedWithoutACounter(t *testing.T) {
 		t.Errorf("runs-on = %q, want uecb-shared", got)
 	}
 }
+
+func TestDutyCycleSwitchesWithoutWaitingAndReturns(t *testing.T) {
+	cfg := testConfig(true)
+	cfg.Pools[0].HostedOverflow.HostedRatio = 0.3
+	cfg.Pools[0].HostedOverflow.HostedPeriod = 10 * time.Minute
+	gh := &fakeGitHub{private: map[string]bool{"o/private-repo": true}}
+	allocs := &fakeAllocs{}
+	c := New(cfg, gh, allocs, &fakeBudget{decision: tier.Decision{State: tier.StateHealthy}, ok: true})
+	c.logf = func(string, ...any) {}
+
+	// t0 is 18:00:00 UTC -> elapsed in 10m window is 0s (active: < 3m).
+	if err := c.Reconcile(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	if value(gh, "o/private-repo") != "ubuntu-latest" || value(gh, "o/public-repo") != "ubuntu-latest" {
+		t.Fatalf("expected hosted during active duty window, got %v", gh.vars)
+	}
+
+	// At 18:02:59 UTC -> still inside the first 30% of the 10m window.
+	if err := c.Reconcile(context.Background(), t0.Add(2*time.Minute+59*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.sets) != 2 {
+		t.Fatalf("variables rewritten unexpectedly: %v", gh.sets)
+	}
+
+	// At 18:03:00 UTC -> outside the 30% window; returns to self-hosted.
+	if err := c.Reconcile(context.Background(), t0.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if value(gh, "o/private-repo") != "uecb-shared" || value(gh, "o/public-repo") != "uecb-shared" {
+		t.Fatalf("expected self-hosted outside duty window, got %v", gh.vars)
+	}
+
+	// At 18:10:00 UTC -> next 10m cycle starts; switches back to hosted.
+	if err := c.Reconcile(context.Background(), t0.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if value(gh, "o/private-repo") != "ubuntu-latest" || value(gh, "o/public-repo") != "ubuntu-latest" {
+		t.Fatalf("expected hosted on next duty cycle, got %v", gh.vars)
+	}
+}
+
+func TestDutyCycleRespectsBudgetAndSelfHostedOnly(t *testing.T) {
+	cfg := testConfig(true)
+	cfg.Pools[0].HostedOverflow.HostedRatio = 1
+	cfg.Pools[0].HostedOverflow.SelfHostedOnlyRepositories = []string{"o/public-repo"}
+	gh := &fakeGitHub{private: map[string]bool{"o/private-repo": true}}
+	allocs := &fakeAllocs{}
+	c := New(cfg, gh, allocs, &fakeBudget{decision: tier.Decision{State: tier.StateExceeded, Reason: "over budget"}, ok: true})
+	c.logf = func(string, ...any) {}
+
+	if err := c.Reconcile(context.Background(), t0.Add(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if value(gh, "o/private-repo") != "uecb-shared" {
+		t.Fatalf("private repo ignored budget guard during duty cycle: %v", gh.vars)
+	}
+	if value(gh, "o/public-repo") != "uecb-shared" {
+		t.Fatalf("self-hosted-only repo ignored pin during duty cycle: %v", gh.vars)
+	}
+}
+
+func TestDutyCycleDefaultsPeriodAndStaysOnWhenBackedUp(t *testing.T) {
+	cfg := testConfig(true)
+	cfg.Pools[0].HostedOverflow.HostedRatio = 0.2
+	// HostedPeriod unset -> defaults to 10m (2m active window).
+	gh := &fakeGitHub{private: map[string]bool{"o/private-repo": true}}
+	allocs := &fakeAllocs{waitingAllocation("shared", model.StatePending, t0.Add(5*time.Minute).Add(-3*time.Minute))}
+	c := New(cfg, gh, allocs, &fakeBudget{decision: tier.Decision{State: tier.StateHealthy}, ok: true})
+	c.logf = func(string, ...any) {}
+
+	// At 18:05:00 UTC -> outside default 20%/10m duty window, but pool is backed up.
+	if err := c.Reconcile(context.Background(), t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if value(gh, "o/private-repo") != "ubuntu-latest" || value(gh, "o/public-repo") != "ubuntu-latest" {
+		t.Fatalf("expected hosted while backed up outside duty window, got %v", gh.vars)
+	}
+}
