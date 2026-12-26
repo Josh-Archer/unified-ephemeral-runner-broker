@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const (
@@ -79,7 +81,7 @@ func (c *Client) GetActionsBillingUsage(ctx context.Context, user string, year, 
 
 	httpClient := c.http
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = httpx.New(httpx.Options{Timeout: 15 * time.Second})
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

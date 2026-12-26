@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
@@ -179,7 +180,7 @@ type jwkKey struct {
 
 func NewOIDCVerifier() *OIDCVerifier {
 	return &OIDCVerifier{
-		client:            &http.Client{Timeout: oidcFetchTimeout},
+		client:            httpx.New(httpx.Options{Timeout: oidcFetchTimeout}),
 		now:               time.Now,
 		discovery:         make(map[string]cachedDiscovery),
 		keys:              make(map[string]cachedJWKS),
@@ -680,7 +681,7 @@ func (v *OIDCVerifier) jwksURI(ctx context.Context, issuer string) (string, erro
 	}
 
 	var doc discoveryDocument
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxOIDCDocumentBytes)).Decode(&doc); err != nil {
+	if err := httpx.DecodeJSON(res, maxOIDCDocumentBytes, &doc); err != nil {
 		return "", err
 	}
 	if doc.Issuer != "" && doc.Issuer != issuer {
@@ -756,7 +757,7 @@ func (v *OIDCVerifier) jwks(ctx context.Context, issuer, jwksURI string, forceRe
 	}
 
 	var doc jwksDocument
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxOIDCDocumentBytes)).Decode(&doc); err != nil {
+	if err := httpx.DecodeJSON(res, maxOIDCDocumentBytes, &doc); err != nil {
 		return nil, err
 	}
 	if len(doc.Keys) == 0 {

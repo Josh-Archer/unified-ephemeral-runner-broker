@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const (
@@ -86,7 +88,7 @@ func AuthFromSecret(reader SecretReader, name, mode, appID, installationID strin
 		appID:          strings.TrimSpace(appID),
 		installationID: strings.TrimSpace(installationID),
 		baseURL:        defaultAPIURL,
-		http:           &http.Client{Timeout: 15 * time.Second},
+		http:           httpx.New(httpx.Options{Timeout: 15 * time.Second}),
 		now:            time.Now,
 		logf:           log.Printf,
 	}
@@ -267,7 +269,7 @@ func (s *SecretTokenSource) httpClient() *http.Client {
 	if s != nil && s.http != nil {
 		return s.http
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return httpx.New(httpx.Options{Timeout: 15 * time.Second})
 }
 
 func githubAppModeEnabled(mode string) bool {

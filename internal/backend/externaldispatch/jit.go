@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
@@ -68,9 +69,7 @@ func withoutRedirects(client HTTPClient) HTTPClient {
 	if !ok {
 		return client
 	}
-	copied := *concrete
-	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &copied
+	return httpx.WithoutRedirects(concrete)
 }
 
 func redactEncoded(message string) string {

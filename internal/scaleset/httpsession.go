@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
@@ -150,7 +151,7 @@ func (c *HTTPSession) deleteMessage(ctx context.Context, session Session, messag
 	req.Header.Set("User-Agent", userAgent)
 	client := c.http
 	if client == nil {
-		client = http.DefaultClient
+		client = httpx.New(httpx.Options{Timeout: MessageAckTimeout})
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -176,7 +177,7 @@ func (c *HTTPSession) AcquireJobs(context.Context, []int64) ([]int64, error) {
 func (c *HTTPSession) pollClient() *http.Client {
 	base := c.http
 	if base == nil {
-		return &http.Client{Timeout: MessagePollTimeout}
+		return httpx.New(httpx.Options{Timeout: MessagePollTimeout})
 	}
 	if base.Timeout > 0 && base.Timeout < MessagePollTimeout {
 		clone := *base

@@ -3,14 +3,16 @@ package promclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 // maxResponseBytes bounds how much of a Prometheus response is buffered.
@@ -82,12 +84,12 @@ func (c *Client) queryInstantReading(ctx context.Context, query string, strictSc
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	body, err := httpx.ReadBody(resp, maxResponseBytes)
 	if err != nil {
+		if errors.Is(err, httpx.ErrBodyTooLarge) {
+			return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: response exceeds %d bytes", resp.Status, maxResponseBytes)
+		}
 		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: reading body: %w", resp.Status, err)
-	}
-	if len(body) > maxResponseBytes {
-		return 0, false, fmt.Errorf("prometheus query failed: HTTP %s: response exceeds %d bytes", resp.Status, maxResponseBytes)
 	}
 
 	var payload response
@@ -127,21 +129,14 @@ func (c *Client) queryInstantReading(ctx context.Context, query string, strictSc
 }
 
 func bodySnippet(body []byte) string {
-	text := strings.Join(strings.Fields(string(body)), " ")
-	if text == "" {
-		return "empty response body"
-	}
-	if len(text) > maxErrorSnippet {
-		text = strings.ToValidUTF8(text[:maxErrorSnippet], "") + "..."
-	}
-	return text
+	return httpx.ErrorSnippet(body, maxErrorSnippet)
 }
 
 func (c *Client) doer() Doer {
 	if c.HTTPDoer != nil {
 		return c.HTTPDoer
 	}
-	return &http.Client{Timeout: c.Timeout}
+	return httpx.New(httpx.Options{Timeout: c.Timeout})
 }
 
 type response struct {

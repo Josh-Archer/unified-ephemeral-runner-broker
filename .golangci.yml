@@ -1,0 +1,28 @@
+linters:
+  enable:
+    - forbidigo
+
+linters-settings:
+  forbidigo:
+    exclude-godoc-examples: true
+    forbid:
+      - p: '^http\.Client$'
+        msg: 'Use internal/httpx.New instead of building http.Client directly.'
+      - p: '^http\.DefaultClient$'
+        msg: 'Use internal/httpx.New instead of http.DefaultClient.'
+      - p: '^http\.(Get|Post|PostForm|Head)$'
+        msg: 'Use internal/httpx.New instead of package-level http helpers.'
+      - p: '^json\.NewDecoder\((io\.LimitReader\()?(resp|res)\.Body'
+        msg: 'Use internal/httpx.DecodeJSON instead of decoding response bodies directly.'
+
+issues:
+  exclude-rules:
+    - path: '^internal/httpx/'
+      linters:
+        - forbidigo
+    - path: '_test\.go$'
+      linters:
+        - forbidigo
+    - path: '^pkg/'
+      linters:
+        - forbidigo

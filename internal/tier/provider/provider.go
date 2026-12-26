@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const (
@@ -56,7 +58,7 @@ func NewHTTPClient(timeout time.Duration) *HTTPClient {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &HTTPClient{client: &http.Client{Timeout: timeout}}
+	return &HTTPClient{client: httpx.New(httpx.Options{Timeout: timeout})}
 }
 
 func (c *HTTPClient) Snapshot(ctx context.Context, request Request) (Snapshot, error) {

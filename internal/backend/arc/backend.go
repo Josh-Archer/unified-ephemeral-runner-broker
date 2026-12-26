@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/runtime"
 )
@@ -158,7 +159,7 @@ func (b *Backend) getCapacityURL(ctx context.Context, capacityURL, dispatchToken
 
 	client := b.client
 	if client == nil {
-		client = &http.Client{Timeout: defaultCapacityTimeout}
+		client = httpx.New(httpx.Options{Timeout: defaultCapacityTimeout})
 	}
 	resp, err := client.Do(req)
 	if err != nil {
