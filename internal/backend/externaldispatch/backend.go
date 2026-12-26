@@ -16,6 +16,7 @@ import (
 
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/backend"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/github"
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/runtime"
 )
@@ -97,9 +98,7 @@ func New(name model.BackendName, cfg model.BrokerConfig, secrets runtime.SecretR
 		name:    name,
 		cfg:     cfg,
 		secrets: secrets,
-		client: &http.Client{
-			Timeout: dispatchTimeout(name),
-		},
+		client:  httpx.New(httpx.Options{Timeout: dispatchTimeout(name)}),
 	}
 }
 
@@ -379,7 +378,7 @@ func (b *Backend) Capacity(ctx context.Context) (backend.CapacityStatus, error) 
 
 	client := b.client
 	if client == nil {
-		client = &http.Client{Timeout: defaultCapacityTimeout}
+		client = httpx.New(httpx.Options{Timeout: defaultCapacityTimeout})
 	}
 	resp, err := client.Do(req)
 	if err != nil {

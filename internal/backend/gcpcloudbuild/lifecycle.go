@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const providerOrigin = "https://cloudbuild.googleapis.com"
@@ -47,10 +49,9 @@ func newLifecycle(project, location, image, serviceAccount, workerSubject string
 	if t == nil {
 		t = http.DefaultTransport
 	}
-	return &lifecycle{project, location, image, serviceAccount, workerSubject, tokens, &http.Client{
+	return &lifecycle{project, location, image, serviceAccount, workerSubject, tokens, httpx.New(httpx.Options{
 		Transport: t, Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	})}, nil
 }
 
 type buildRef struct {

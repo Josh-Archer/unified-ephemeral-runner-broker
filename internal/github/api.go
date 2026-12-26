@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 )
 
@@ -122,7 +123,7 @@ func NewClient(token TokenFunc, httpClient *http.Client) *Client {
 // SecretTokenSource so a 401 can invalidate a cached installation token.
 func NewClientWithSource(token TokenSource, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+		httpClient = httpx.New(httpx.Options{Timeout: 15 * time.Second})
 	}
 	return &Client{baseURL: defaultAPIURL, token: token, http: httpClient}
 }

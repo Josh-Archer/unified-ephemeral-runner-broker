@@ -14,11 +14,11 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/model"
 	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/runtime"
 )
@@ -95,7 +95,7 @@ func New(cfg model.WebhooksConfig, secrets runtime.SecretReader, client HTTPClie
 		if timeout <= 0 {
 			timeout = 5 * time.Second
 		}
-		client = &http.Client{Timeout: timeout}
+		client = httpx.New(httpx.Options{Timeout: timeout})
 	}
 	client = withoutRedirects(client)
 	if secrets == nil {
@@ -120,9 +120,7 @@ func withoutRedirects(client HTTPClient) HTTPClient {
 	if !ok || c == nil {
 		return client
 	}
-	copied := *c
-	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &copied
+	return httpx.WithoutRedirects(c)
 }
 
 type noopSecrets struct{}
@@ -259,22 +257,7 @@ type retryAfterError struct {
 func (e retryAfterError) Error() string { return fmt.Sprintf("webhook HTTP %d", e.status) }
 
 func parseRetryAfter(v string, now time.Time) time.Duration {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs < 0 {
-			return 0
-		}
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := t.Sub(now); d > 0 {
-			return d
-		}
-	}
-	return 0
+	return httpx.ParseRetryAfter(v, now)
 }
 
 func (d *Dispatcher) deliverOnce(endpoint model.WebhookEndpointConfig, event, deliveryID string, body []byte, occurredAt time.Time) error {

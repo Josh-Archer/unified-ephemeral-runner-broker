@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const (
@@ -79,7 +81,7 @@ type accessToken struct {
 
 func newARMClient() *armClient {
 	return &armClient{
-		http:     &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		http:     httpx.New(httpx.Options{Timeout: 15 * time.Second}),
 		readFile: os.ReadFile,
 		tokens:   map[string]accessToken{},
 	}
@@ -116,7 +118,7 @@ func (a *armClient) token(ctx context.Context, s settings) (string, error) {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&parsed) != nil ||
+	if resp.StatusCode != http.StatusOK || httpx.DecodeJSON(resp, maxBody, &parsed) != nil ||
 		parsed.AccessToken == "" || parsed.ExpiresIn < 1 {
 		return "", errors.New("Azure workload identity token exchange rejected")
 	}

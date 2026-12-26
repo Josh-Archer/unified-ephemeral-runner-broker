@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 const googleWorkerIssuer = "https://accounts.google.com"
@@ -42,8 +44,7 @@ func newGoogleWorkerVerifier(transport http.RoundTripper, exclusive exclusiveWor
 		transport = http.DefaultTransport
 	}
 	return &googleWorkerVerifier{
-		keys: &http.Client{Transport: transport, Timeout: 4 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		keys:      httpx.New(httpx.Options{Transport: transport, Timeout: 4 * time.Second}),
 		exclusive: exclusive, now: now,
 	}, nil
 }

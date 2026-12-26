@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Josh-Archer/unified-ephemeral-runner-broker/internal/httpx"
 )
 
 // maxKubernetesResponse bounds how much of a Kubernetes API response is read.
@@ -31,7 +33,7 @@ type KubernetesAPI struct {
 // NewKubernetesAPI builds a client for baseURL (tests and out-of-cluster use).
 func NewKubernetesAPI(baseURL, token, namespace string, client *http.Client) *KubernetesAPI {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = httpx.New(httpx.Options{Timeout: 10 * time.Second})
 	}
 	return &KubernetesAPI{
 		namespace: namespace,
@@ -70,7 +72,7 @@ func NewKubernetesAPIFromEnv() (*KubernetesAPI, error) {
 		return nil, errors.New("append kubernetes service account CA cert")
 	}
 
-	client := &http.Client{
+	client := httpx.New(httpx.Options{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
@@ -78,7 +80,7 @@ func NewKubernetesAPIFromEnv() (*KubernetesAPI, error) {
 				RootCAs:    pool,
 			},
 		},
-	}
+	})
 	return NewKubernetesAPI(fmt.Sprintf("https://%s:%s", host, port), strings.TrimSpace(string(tokenBytes)), namespace, client), nil
 }
 
