@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import threading
 import unittest
 import urllib.error
@@ -371,6 +372,116 @@ class EndToEndMockBrokerTests(unittest.TestCase):
                 logger=lambda _msg: None,
             )
         self.assertEqual(MockBrokerHandler.complete_calls, [])
+
+
+class InterruptedResponseTests(unittest.TestCase):
+    """Failures after the broker received the request should still be retried."""
+
+    def serve(self, modes: List[str]) -> Tuple[str, List[bytes]]:
+        requests_seen: List[bytes] = []
+        stop = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                requests_seen.append(self.rfile.read(length))
+                mode = modes[min(len(requests_seen) - 1, len(modes) - 1)]
+                self.close_connection = True
+                if mode == "close":
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                if mode == "timeout":
+                    stop.wait(5)
+                    return
+                replies = {
+                    "truncated": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{",
+                    "chunked": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n{",
+                    "truncated-503": b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n{",
+                    "truncated-403": b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n{",
+                }
+                if mode in replies:
+                    self.wfile.write(replies[mode])
+                    return
+                body = b'{"allocation_id":"alloc-1","state":"completed"}'
+                self.wfile.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: "
+                    + str(len(body)).encode()
+                    + b"\r\nConnection: close\r\n\r\n"
+                    + body
+                )
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+
+        def cleanup() -> None:
+            stop.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(cleanup)
+        return f"http://127.0.0.1:{server.server_address[1]}", requests_seen
+
+    def finalize(self, url: str, max_retries: int = 2) -> Tuple[int, str]:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def urlopen(request: urllib.request.Request, timeout: float = 30) -> Any:
+            del timeout
+            return opener.open(request, timeout=self.timeout)
+
+        return finalize.finalize_with_retries(
+            broker_url=url,
+            allocation_id="alloc-1",
+            payload={"state": "completed"},
+            max_retries=max_retries,
+            urlopen=urlopen,
+            sleeper=self.sleeps.append,
+            logger=lambda _msg: None,
+        )
+
+    def setUp(self) -> None:
+        self.sleeps: List[float] = []
+        self.timeout = 5.0
+
+    def test_interrupted_responses_are_retried(self) -> None:
+        for mode in ("close", "truncated", "chunked", "truncated-503"):
+            with self.subTest(mode=mode):
+                self.sleeps = []
+                url, seen = self.serve([mode, "ok"])
+                status, body = self.finalize(url)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["state"], "completed")
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[0], seen[1])
+                self.assertEqual(self.sleeps, [1.0])
+
+    def test_read_timeout_is_retried(self) -> None:
+        self.timeout = 0.2
+        url, seen = self.serve(["timeout", "ok"])
+        status, _ = self.finalize(url)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(self.sleeps, [1.0])
+
+    def test_persistent_disconnect_exhausts_retries(self) -> None:
+        url, seen = self.serve(["close"])
+        with self.assertRaises(finalize.PermanentFinalizeError) as ctx:
+            self.finalize(url, max_retries=2)
+        self.assertIn("exhausted 3 complete attempts", str(ctx.exception))
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(self.sleeps, [1.0, 2.0])
+
+    def test_permanent_error_with_truncated_body_is_not_retried(self) -> None:
+        url, seen = self.serve(["truncated-403", "ok"])
+        with self.assertRaises(finalize.PermanentFinalizeError) as ctx:
+            self.finalize(url)
+        self.assertIn("HTTP 403", str(ctx.exception))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.sleeps, [])
 
 
 if __name__ == "__main__":

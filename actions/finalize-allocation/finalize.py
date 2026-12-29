@@ -7,6 +7,7 @@ POST /v1/allocations/{id}/complete with bounded retries for transient failures.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -196,10 +197,23 @@ def post_completion(
             body = response.read().decode("utf-8", errors="replace")
             return int(response.status), body
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
+        # The status code alone determines whether to retry. Losing the error
+        # body must not turn that status into an unhandled exception.
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException):
+            body = ""
+        finally:
+            exc.close()
         return int(exc.code), body
     except urllib.error.URLError as exc:
         raise TransientFinalizeError(f"network error calling broker complete: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # urllib only wraps errors raised while sending the request. Timeouts,
+        # disconnects, and truncated bodies while reading the response surface
+        # directly. Completion is idempotent, so retrying is safe.
+        detail = str(exc) or type(exc).__name__
+        raise TransientFinalizeError(f"network error calling broker complete: {detail}") from exc
 
 
 def classify_complete_response(status_code: int, body: str) -> None:
