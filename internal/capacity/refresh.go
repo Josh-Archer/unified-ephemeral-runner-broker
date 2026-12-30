@@ -64,9 +64,10 @@ func Refresh(ctx context.Context, manager *Manager, reporter Reporter, cfg model
 			if err != nil {
 				snapshot.Err = err.Error()
 				snapshot.Source = "error"
-				// Preserve last good counters when a refresh fails so stale
-				// policy can still inspect them until MarkStale ages them out.
-				if previous, ok := manager.Get(name); ok && previous.Err == "" {
+				// Preserve the last good status across every failed refresh.
+				// In particular, a known-unavailable node must stay unroutable
+				// until a successful probe reports that it is available again.
+				if previous, ok := manager.Get(name); ok {
 					snapshot.Status = previous.Status
 				}
 				log.Printf("live capacity refresh failed for backend %s: %v", name, err)
